@@ -67,6 +67,24 @@ def test_dates_masked_and_percent_ranges_shared() -> None:
         ("89%", True), ("100%", True), ("0.35", False), ("0.69", False)]
 
 
+def test_math_citations_and_bibliography_are_not_claims() -> None:
+    text = """# Paper
+A cubic $3$-connected graph has 40 states [1, Theorem 5.7].
+$$
+B(n) \\ge 2^{n/4} + 88.
+$$
+Theorem 1.1 and equation (7.15a) locate claims; accuracy is 0.69 dollars.
+## References
+[1] A. Author, 2026, arXiv:2610.30490.
+"""
+    text = "+++\nx = 1\n+++\n" + text
+    assert printed(text) == [(5, "40"), (9, "0.69")]
+
+
+def test_unclosed_math_is_not_silently_masked() -> None:
+    assert printed("+++\nx = 1\n+++\nAn unmatched $ delimiter and 0.5.\n") == [(4, "0.5")]
+
+
 def write(root: Path, audit: str, files: dict[str, str]) -> None:
     (root / "osaudit.toml").write_text(audit)
     for name, text in files.items():
