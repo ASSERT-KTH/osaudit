@@ -1,4 +1,4 @@
-"""Markdown documents: audited only with TOML front matter; code, links, labels are not claims."""
+"""Declared Markdown papers: optional TOML front matter; code, links, labels are not claims."""
 
 from __future__ import annotations
 
@@ -45,6 +45,9 @@ def printed(text: str) -> list[tuple[int, str]]:
 def test_without_front_matter_nothing_is_audited() -> None:  # known-negative
     body = FINDINGS.split("+++\n", 2)[2]
     assert not audited(body) and printed(body) == []
+    assert audited(body, declared=True)
+    assert [(n.line, n.text) for n in numbers("f.md", body, declared=True)] == [
+        (3, "0.69"), (12, "0.69"), (15, "0.5")]
 
 
 def test_prose_and_tables_audited_rest_masked() -> None:  # known-positive
@@ -78,7 +81,7 @@ def rules(root: Path) -> list[tuple[str, int, str]]:
     return [(f["file"], f["line"], f["rule"]) for f in json.loads(buf.getvalue())]
 
 
-AUDIT = HEAD + '[paper]\nmd = ["*.md"]\n\n[results]\nfiles = ["results/*.json"]\n'
+AUDIT = HEAD + '[paper]\nmd = ["findings.md"]\n\n[results]\nfiles = ["results/*.json"]\n'
 
 
 def test_md_numbers_traced_to_results(tmp_path: Path) -> None:
@@ -90,8 +93,15 @@ def test_md_numbers_traced_to_results(tmp_path: Path) -> None:
     assert rules(tmp_path) == [("findings.md", 4, "numbers/untraced")]
 
 
-def test_md_only_paper_is_a_valid_config(tmp_path: Path) -> None:
-    write(tmp_path, HEAD + '[paper]\nmd = ["*.md"]\n', {"a.md": "+++\nx = 1\n+++\nNo numbers.\n"})
+def test_declared_md_without_front_matter_is_audited(tmp_path: Path) -> None:
+    write(tmp_path, AUDIT, {
+        "results/beh.json": '{"acc": 0.6883}',
+        "findings.md": "Accuracy 0.69, and 0.71.\n",
+    })
+    assert rules(tmp_path) == [("findings.md", 1, "numbers/untraced")]
+
+
+    write(tmp_path, HEAD + '[paper]\nmd = ["a.md"]\n', {"a.md": "+++\nx = 1\n+++\nNo numbers.\n"})
     assert [p.name for p in load(tmp_path).md] == ["a.md"]
 
 

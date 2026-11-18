@@ -19,7 +19,7 @@ schema = "https://github.com/ASSERT-KTH/assert-research-agent/blob/main/schemas/
 
 [paper]
 tex = ["paper/sections/*.tex"]      # or: pdf = "paper/main.pdf"
-md = ["findings-*.md"]              # Markdown documents with TOML front matter (others skipped)
+md = ["findings-*.md"]              # explicitly declared Markdown papers (front matter optional)
 
 [results]                           # optional: a paper without a study audits its quotes only
 files = ["study/results/*.json"]
@@ -122,7 +122,7 @@ LaTeX comments, `tikzpicture` and verbatim environments, verbatim quotes (` ``..
 
 ### Markdown documents
 
-A Markdown document (`[paper] md`, alone or with LaTeX or a PDF) is audited only when it starts with TOML front matter (`+++ ... +++`): the structured data marks it as a document whose numbers are meant to be traced, such as a findings file or a report. Without front matter it is skipped; front matter that does not parse stops the audit. Its numbers are audited as a paper's; not audited are the front matter itself (data, not prose), fenced and inline code, link and image targets, HTML comments, double-quoted text, dates (`2026-10-20`), parts of a document, list labels and table separator rows. In a range with one percent sign (`89–100%`), both ends are percents. The context of `numbers/exploratory-unlabelled` is the paragraph. Quotes are audited in LaTeX and PDF only.
+A Markdown document (`[paper] md`, alone or with LaTeX or a PDF) is audited because it is explicitly declared; TOML front matter (`+++ ... +++`) is optional. This makes third-party manuscripts auditable without editing them. Undeclared Markdown files are never read. Front matter that does not parse stops the audit. Its numbers are audited as a paper's; not audited are the front matter itself (data, not prose), fenced and inline code, link and image targets, HTML comments, double-quoted text, dates (`2026-10-20`), parts of a document, list labels and table separator rows. In a range with one percent sign (`89–100%`), both ends are percents. The context of `numbers/exploratory-unlabelled` is the paragraph. Quotes are audited in LaTeX and PDF only.
 
 ### Quotes
 

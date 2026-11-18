@@ -4,8 +4,7 @@ are, and how they are audited.
     [paper]
     tex = ["paper/sections/*.tex"]     # LaTeX sources, audited when present
     pdf = "paper/main.pdf"             # audited when no tex is declared
-    md = ["findings-*.md"]             # Markdown documents, audited when they have TOML front
-                                       # matter (+++ ... +++); others are skipped
+    md = ["findings-*.md"]             # Markdown papers to audit; optional TOML front matter
 
     [results]
     files = ["study/results/*.json"]
@@ -275,17 +274,13 @@ def load(root: Path, path: Path | None = None) -> Config:
 
 
 def _markdown(files: tuple[Path, ...]) -> tuple[Path, ...]:
-    """The Markdown documents that are audited: those with TOML front matter, which must parse."""
-    out = []
+    """Every explicitly declared document; its optional front matter must parse."""
     for f in files:
-        text = f.read_text()
-        if not span(text):
-            continue
-        fm, why = front_matter(text)
-        if fm is None:
-            raise ConfigError(f"{f}: {why}")
-        out.append(f)
-    return tuple(out)
+        if span(f.read_text()):
+            fm, why = front_matter(f.read_text())
+            if fm is None:
+                raise ConfigError(f"{f}: {why}")
+    return files
 
 
 def study_context(root: Path) -> tuple[Study, list[Path]]:

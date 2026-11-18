@@ -1,8 +1,8 @@
 """Numbers printed by a Markdown document, with their line.
 
-A Markdown document is audited only when it starts with TOML front matter (`+++ ... +++`): the
-structured data marks it as a document whose claims are meant to be traced, as a findings file
-or a report. A Markdown file without front matter is not audited.
+A Markdown document declared in `[paper] md` is audited. TOML front matter (`+++ ... +++`) is
+optional; its structured data is not prose. Explicit declaration is what marks a third-party
+manuscript as a document whose claims are meant to be traced; undeclared Markdown is never read.
 
 What is not a claim of the document's prose is masked before numbers are searched, newlines
 kept: the front matter itself (data, not prose), fenced and inline code, link and image targets,
@@ -36,9 +36,9 @@ def _blank(m: re.Match[str]) -> str:
     return re.sub(r"[^\n]", " ", m.group(0))
 
 
-def audited(text: str) -> bool:
-    """Whether a Markdown document is audited: it starts with TOML front matter."""
-    return span(text) > 0
+def audited(text: str, declared: bool = False) -> bool:
+    """Whether to audit: an explicitly declared document, or legacy TOML front matter."""
+    return declared or span(text) > 0
 
 
 def mask(text: str) -> str:
@@ -50,8 +50,8 @@ def mask(text: str) -> str:
     return PERCENT_RANGE.sub(lambda m: f"{m.group(1)}%{m.group(2)}", text)
 
 
-def numbers(file: str, text: str) -> Iterator[Num]:
-    if not audited(text):
+def numbers(file: str, text: str, declared: bool = False) -> Iterator[Num]:
+    if not audited(text, declared):
         return
     masked = mask(text)
     for m in MD_NUMBER.finditer(masked):

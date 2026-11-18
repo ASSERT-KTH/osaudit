@@ -45,6 +45,8 @@ def _markdown(cfg: Config, paths: list[Path], expected: str, what: str) -> list[
     out = []
     for f in paths:
         fm, _ = front_matter(f.read_text())
+        if fm is None and what == "the front matter":
+            continue  # declared third-party manuscripts need no front matter
         p = problem(fm, expected, what)
         if p:
             out.append(Finding(cfg.rel(f), 1, *p))

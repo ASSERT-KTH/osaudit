@@ -44,7 +44,7 @@ def paper_numbers(cfg: Config) -> Iterator[Num]:
     if cfg.pdf is not None:
         yield from _pdf.numbers(cfg.rel(cfg.pdf), _pdf.text_of(cfg.pdf))
     for f in cfg.md:
-        yield from _md.numbers(cfg.rel(f), f.read_text())
+        yield from _md.numbers(cfg.rel(f), f.read_text(), declared=True)
 
 
 def _printed(v: Decimal) -> str:
