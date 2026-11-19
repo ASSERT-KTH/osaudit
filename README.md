@@ -92,6 +92,12 @@ Produce each results file through `osaudit run`, which records its provenance (c
 
 The instrument prints its results as a JSON object on stdout, and reads the time anchor from `$OSAUDIT_NOW` instead of the clock. Its instruments must be committed; `run` refuses otherwise. A clock read that is justified carries `# osaudit: allow results/wall-clock -- <reason>` on its line.
 
+An existing Python verifier can keep its assertions and human-readable output. Add a global `result = {...}` dictionary or a zero-argument `def result(): return {...}` containing the values it actually verifies, then run it through the standard adapter:
+
+    osaudit run --input data/answers.csv -o results.json -- python -m osaudit._legacy_adapter verify.py
+
+The adapter executes the verifier, redirects its diagnostic stdout to stderr, and emits exactly one JSON object from the declared `result`. Extra verifier arguments follow its path. Assertions still execute: a failure, missing result, non-object result, or value that JSON cannot represent produces no result object and a nonzero adapter status. Human-readable stdout is never parsed into results.
+
 ### Confirmatory and exploratory results
 
 A run says which kind of result it produces, and the provenance records it (`mode`, `study`):
