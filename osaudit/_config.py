@@ -97,6 +97,8 @@ class Entry:
     expr: str | None = None
     reason: str | None = None
     cite: str | None = None
+    occurrence_line: int | None = None
+    occurrence: int | None = None
 
     def covers(self, n: Num) -> bool:
         return n.key == self.num.key and (self.file is None or self.file == n.file)
@@ -235,8 +237,22 @@ def _entries(path: Path, text: str, numbers: dict[str, Any], kind: str) -> list[
             raise ConfigError(f"{where}: expr is mandatory")
         if kind == "allow" and not str(e.get("reason", "")).strip():
             raise ConfigError(f"{where}: reason is mandatory")
-        out.append(Entry(kind, num, line, e.get("file"), e.get("expr"), e.get("reason"),
-                         e.get("cite")))
+        file = e.get("file")
+        if file is not None and not isinstance(file, str):
+            raise ConfigError(f"{where}: file must be a repository-relative path")
+        occurrence_line, occurrence = e.get("line"), e.get("occurrence")
+        if occurrence_line is not None and file is None:
+            raise ConfigError(f"{where}: line requires file")
+        for key, selected in (("line", occurrence_line), ("occurrence", occurrence)):
+            if selected is not None and (not isinstance(selected, int) or selected <= 0):
+                raise ConfigError(f"{where}: {key} must be a positive integer")
+        if occurrence is not None and occurrence_line is None:
+            raise ConfigError(f"{where}: occurrence requires line")
+        cite = e.get("cite")
+        if cite is not None and not isinstance(cite, str):
+            raise ConfigError(f"{where}: cite must be a citation key")
+        out.append(Entry(kind, num, line, file, e.get("expr"), e.get("reason"), cite,
+                         occurrence_line, occurrence))
     return out
 
 

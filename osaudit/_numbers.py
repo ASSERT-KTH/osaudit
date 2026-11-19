@@ -27,7 +27,7 @@ from decimal import Decimal
 from itertools import islice
 
 from . import _md, _pdf, _study, _tex
-from ._config import Config
+from ._config import Config, Entry
 from ._findings import Finding
 from ._number import NEIGHBOURS, Num, Values, close
 from ._results import Results
@@ -140,6 +140,39 @@ def _contexts(cfg: Config) -> dict[str, list[str]]:
     return out
 
 
+def _cited_context(cfg: Config, n: Num, key: str) -> bool:
+    """Whether the source text on the number's line cites ``key``.
+
+    This intentionally inspects source context, not the number-masked text: LaTeX citations are
+    masked because their keys are not claims, while an allowance's citation scope names one.
+    """
+    if cfg.pdf is not None and n.file == cfg.rel(cfg.pdf):
+        return False
+    files = [p for p in (*cfg.tex, *cfg.md) if cfg.rel(p) == n.file]
+    if not files:
+        return False
+    lines = files[0].read_text().splitlines()
+    if n.line > len(lines):
+        return False
+    cite = rf"\\[A-Za-z]*cite[A-Za-z]*\*?(?:\[[^]]*\])*\{{[^}}]*\b{re.escape(key)}\b"
+    return bool(re.search(cite, lines[n.line - 1]))
+
+
+def _entry_hits(e: Entry, candidates: list[Num], cfg: Config) -> tuple[list[int], bool]:
+    """Indices of occurrences an entry covers, and whether its scope is ambiguous."""
+    if e.occurrence_line is None:
+        return [i for i, n in enumerate(candidates) if e.covers(n)], False
+    possible = [i for i, n in enumerate(candidates)
+                if e.covers(n) and n.line == e.occurrence_line]
+    if e.occurrence is not None:
+        selected = possible[e.occurrence - 1:e.occurrence]
+        ambiguous = False
+    else:
+        selected, ambiguous = possible, len(possible) > 1
+    return [i for i in selected
+            if e.cite is None or _cited_context(cfg, candidates[i], e.cite)], ambiguous
+
+
 def exploratory_unlabelled(cfg: Config, results: Results) -> list[Finding]:
     modes = _study.modes(cfg)
     exploratory = {s for s, m in modes.items() if m == "exploratory"}
@@ -147,8 +180,11 @@ def exploratory_unlabelled(cfg: Config, results: Results) -> list[Finding]:
         return []
     contexts = _contexts(cfg)
     out = []
-    for n in paper_numbers(cfg):
-        entries = [e for e in cfg.entries if e.covers(n)]
+    numbers = list(paper_numbers(cfg))
+    hits, ambiguous = _dispositions(cfg)
+    for i, n in enumerate(numbers):
+        indices = [] if set(hits[i]) & ambiguous else hits[i]
+        entries = [cfg.entries[j] for j in indices]
         if entries:
             stems = {s for e in entries if e.expr for s in _expr_stems(e.expr)}
             tainted = bool(stems & exploratory)
@@ -165,6 +201,24 @@ def exploratory_unlabelled(cfg: Config, results: Results) -> list[Finding]:
                                f"({', '.join(sorted(stems & exploratory))}); say so where it is "
                                "printed: its p-values and intervals are not calibrated"))
     return out
+
+
+def _dispositions(cfg: Config) -> tuple[dict[int, list[int]], set[int]]:
+    """Entry indices covering each number, plus ambiguous scoped entries.
+
+    The number inventory is materialized once so exact occurrence matching, stale entries and
+    exploratory labelling all use the same deterministic source order.
+    """
+    numbers = list(paper_numbers(cfg))
+    hits: dict[int, list[int]] = {i: [] for i in range(len(numbers))}
+    ambiguous: set[int] = set()
+    for j, e in enumerate(cfg.entries):
+        matches, unclear = _entry_hits(e, numbers, cfg)
+        if unclear:
+            ambiguous.add(j)
+        for i in matches:
+            hits[i].append(j)
+    return hits, ambiguous
 
 
 def check(cfg: Config) -> list[Finding]:
@@ -191,10 +245,9 @@ def check(cfg: Config) -> list[Finding]:
             broken.add(i)
 
     # A broken entry still covers its number: the defect is reported once, on the entry.
-    used: set[int] = set()
-    for n in paper_numbers(cfg):
-        hits = [i for i, e in enumerate(cfg.entries) if e.covers(n)]
-        used.update(hits)
+    hits_by_number, ambiguous = _dispositions(cfg)
+    used: set[int] = {j for hits in hits_by_number.values() for j in hits} - ambiguous
+    for n, hits in zip(paper_numbers(cfg), hits_by_number.values(), strict=True):
         if hits:
             continue
         if values.matches(n):
@@ -215,10 +268,22 @@ def check(cfg: Config) -> list[Finding]:
         findings.append(Finding(n.file, n.line, "numbers/untraced", msg, tuple(cands)))
 
     for i, e in enumerate(cfg.entries):
-        if i not in used and i not in broken:
+        if i in ambiguous:
+            findings.append(Finding(
+                toml, e.line, "numbers/ambiguous-allow",
+                f"allow {e.num.text} at {e.file}:{e.occurrence_line} matches multiple "
+                "occurrences; add occurrence = N (count equal values on that line)"))
+        elif i not in used and i not in broken:
             where = f" in {e.file}" if e.file else ""
             findings.append(Finding(toml, e.line, "numbers/unused",
                                     f"{e.kind} {e.num.text} matches no number of the paper{where}"))
+    for i, e in enumerate(cfg.entries):
+        count = sum(i in hits for hits in hits_by_number.values())
+        if e.kind == "allow" and e.occurrence_line is None and count > 1:
+            findings.append(Finding(
+                toml, e.line, "numbers/broad-allow",
+                f"allow {e.num.text} covers {count} occurrences; add file, line and occurrence "
+                "to cover only the justified one"))
     findings += exploratory_unlabelled(cfg, results)
     return sorted(findings, key=lambda f: (f.file, f.line, f.rule, f.message))
 

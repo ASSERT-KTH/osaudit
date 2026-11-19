@@ -49,7 +49,9 @@ def test_stale_share_derivation_mismatch(capsys: pytest.CaptureFixture[str]) -> 
     # known-positive: a share printed from ages computed against now(), recomputed differently
     assert main(["numbers", "--root", str(FIXTURES / "stale-age")]) == 1
     out = capsys.readouterr().out.splitlines()
-    assert len(out) == 1
+    assert len(out) == 2
+    assert out[1].endswith("allow 30 covers 2 occurrences; add file, line and occurrence "
+                           "to cover only the justified one")
     assert out[0].startswith("osaudit.toml:10: numbers/derive-mismatch: 70.0% declared")
     assert out[0].endswith("printed 62.5%")
 

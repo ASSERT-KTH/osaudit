@@ -43,6 +43,9 @@ expr = "panel.overall.total - panel.overall.answers.yes"
 value = "2,000,000"
 reason = "population size published by the cited census"
 cite = "census2020"
+file = "paper/results.tex"
+line = 18                           # optional exact scope: file + line + occurrence
+occurrence = 1                      # first equal value on that line
 
 [[quotes]]                          # a quote as read in its source
 key = "doe2001archive"              # BibTeX key
