@@ -78,6 +78,7 @@ Then:
     osaudit schema              # every structured data file names its schema URL
     osaudit CHECK --json        # a JSON array of findings, [] when clean
     osaudit CHECK --root PATH --config FILE
+    osaudit coverage --json       # opt-in document/result/claim inventory and masked regions
 
 One line per finding, `file:line: rule: message` (for a PDF, the line is the page):
 

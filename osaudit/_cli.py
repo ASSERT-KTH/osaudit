@@ -12,7 +12,16 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from . import __version__, _numbers, _provenance, _quotes, _results_check, _schema, _study
+from . import (
+    __version__,
+    _coverage,
+    _numbers,
+    _provenance,
+    _quotes,
+    _results_check,
+    _schema,
+    _study,
+)
 from ._config import Config, ConfigError, instruments, load
 from ._findings import Finding
 from ._git import GitError
@@ -69,6 +78,8 @@ def parser() -> argparse.ArgumentParser:
                             help="rerun every recorded command at its time anchor and compare")
             sp.add_argument("--timeout", type=float, help="seconds per rerun")
     sub.add_parser("all", parents=[common], help="run every check (the default)")
+    sub.add_parser("coverage", parents=[common],
+                   help="report the document/result/claim inventory and masked regions")
     run = sub.add_parser(
         "run", help="run an instrument, write its JSON results with their provenance",
         description="Run CMD (its stdout must be a JSON object) with the time anchor in "
@@ -114,7 +125,7 @@ def _run(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not (argv and argv[0] in (*CHECKS, "all", "run", "-h", "--help", "--version")):
+    if not (argv and argv[0] in (*CHECKS, "all", "coverage", "run", "-h", "--help", "--version")):
         argv = ["all", *argv]
     args = parser().parse_args(argv)
     if args.check == "run":
@@ -122,6 +133,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     names = list(CHECKS) if args.check == "all" else [args.check]
     try:
         cfg = load(args.root.resolve(), args.config.resolve() if args.config else None)
+        if args.check == "coverage":
+            sys.stdout.write(_coverage.render(_coverage.report(cfg), args.json))
+            return 0
         findings = [f for n in names for f in CHECKS[n][0](cfg, args)]
     except (ConfigError, PdfError, GitError, OSError, ValueError) as e:
         print(f"osaudit: {e}", file=sys.stderr)
