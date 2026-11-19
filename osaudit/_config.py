@@ -193,11 +193,18 @@ class Config:
         except ValueError:
             return str(p)
 
-    def instruments_of(self, results_file: str) -> tuple[Path, ...]:
-        """The instruments `results_file` depends on: its `[[results.depends]]`, or all."""
+    def instruments_of(self, results_file: str,
+                       command: list[str] | None = None) -> tuple[Path, ...]:
+        """Explicit depends, then paths named in the recorded command, conservatively all."""
         for d in self.depends:
             if d.file == results_file:
                 return d.instruments
+        if command is not None:
+            used = {p for token in command
+                    for p in self.instruments
+                    if Path(token).as_posix().lstrip("./") == self.rel(p)}
+            if used:
+                return tuple(p for p in self.instruments if p in used)
         return self.instruments
 
 

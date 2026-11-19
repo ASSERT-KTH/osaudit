@@ -101,7 +101,6 @@ def check(cfg: Config, inputs: bool = False, rerun: bool = False,
                 findings.append(Finding(cfg.rel(cfg.path), e.line, "results/unused",
                                         f"{kind} entry {e.file} names no results file"))
     for name, f in files.items():
-        instruments = [cfg.rel(p) for p in cfg.instruments_of(name)]
         if name in manual:
             continue
         text = f.read_text()
@@ -110,6 +109,7 @@ def check(cfg: Config, inputs: bool = False, rerun: bool = False,
         if prov is None:
             findings.append(Finding(name, 1, "results/no-provenance", why))
             continue
+        instruments = [cfg.rel(p) for p in cfg.instruments_of(name, prov.command)]
         line = _line_of_key(text, _provenance.KEY)
         _git.head(cfg.root)  # raises GitError outside a repository: the audit cannot run
         if not _git.has_commit(cfg.root, prov.commit):

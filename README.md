@@ -25,7 +25,7 @@ md = ["findings-*.md"]              # explicitly declared Markdown papers (front
 files = ["study/results/*.json"]
 instruments = ["study/*.py"]        # the code that produces the results
 
-[[results.depends]]                 # optional: what one results file depends on (default: all)
+[[results.depends]]                 # optional: hidden imports and other command-invisible dependencies
 file = "study/results/survey.json"
 instruments = ["study/survey.py", "study/_common.py"]
 
@@ -69,6 +69,9 @@ Then:
     osaudit numbers             # every printed number traced to results, derivation or allow
     osaudit quotes              # every cited quote verbatim in a verified [[quotes]] entry
     osaudit results             # every results file has a provenance that still holds
+                                # staleness defaults to configured instruments named by its
+                                # recorded command; explicit results.depends takes precedence,
+                                # and no command match conservatively means every instrument
     osaudit results --inputs    # ... and its inputs still have their recorded sha256
     osaudit results --rerun     # ... and its command, rerun at its time anchor, prints the same
     osaudit study               # every confirmatory result pre-registered, unamended, on unseen data

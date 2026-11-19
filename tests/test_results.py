@@ -149,7 +149,7 @@ DEPENDS = '\n[[results.depends]]\nfile = "results/r.json"\ninstruments = ["inst.
 def test_depends_scopes_staleness(repo: Path) -> None:
     (repo / "other.py").write_text("print('{}')\n")
     commit(repo)
-    assert [r for _, _, r in audit(repo)] == ["results/stale"]  # every instrument by default
+    assert audit(repo) == []  # the recorded command names inst.py, not unrelated other.py
     (repo / "osaudit.toml").write_text(AUDIT + DEPENDS)
     assert audit(repo) == []                                    # known-negative: not its own
     (repo / "inst.py").write_text(INSTRUMENT + "# changed\n")
@@ -180,7 +180,7 @@ def test_input_changed_and_missing(repo: Path) -> None:
 def test_rerun_detects_clock(repo: Path) -> None:  # an age against the time of analysis
     (repo / "clock.py").write_text(CLOCK_INSTRUMENT)
     commit(repo)
-    assert [r for _, _, r in audit(repo)] == ["results/stale"]  # a new instrument: rerun all
+    assert audit(repo) == []  # an unrelated new instrument does not stale this result
     assert run(repo, "inst.py", "data.txt", "results/r.json") == 0
     assert run(repo, "clock.py", "data.txt", "results/c.json") == 0
     commit(repo)
@@ -252,3 +252,20 @@ def test_not_a_repository(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
         "commit": "0" * 40, "now": "2026-01-01T00:00:00+00:00"}}))
     assert main(["results", "--root", str(tmp_path)]) == 2
     assert "git" in capsys.readouterr().err
+
+
+def test_command_infers_instrument_dependencies(repo: Path) -> None:
+    (repo / "other.py").write_text("print('{}')\n")
+    commit(repo)
+    assert audit(repo) == []  # recorded command names inst.py, not unrelated other.py
+    (repo / "inst.py").write_text(INSTRUMENT + "# changed\n")
+    assert [r for _, _, r in audit(repo)] == ["results/stale"]
+
+
+def test_unmatched_command_falls_back_to_all(repo: Path) -> None:
+    doc = json.loads((repo / "results/r.json").read_text())
+    doc["provenance"]["command"] = ["python", "-m", "legacy"]
+    (repo / "results/r.json").write_text(json.dumps(doc))
+    (repo / "other.py").write_text("print('{}')\n")
+    commit(repo)
+    assert [r for _, _, r in audit(repo)] == ["results/stale"]
