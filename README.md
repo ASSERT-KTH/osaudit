@@ -1,6 +1,7 @@
 # osaudit
 
-Automated open-science audit: report every claim of a scientific paper that is not traced, mechanically, to the evidence that supports it. A number to a results file, a quote to a page of a verified source, a result to the instrument and the input that produced it. Silent when everything is traced.
+Automated open-science audit framework.
+osaudit report severy claim of a scientific paper that is not traced, mechanically, to the evidence that supports it. A number to a results file, a quote to a page of a verified source, a result to the instrument and the input that produced it. 
 
 What a repository must contain to be auditable is specified in the [conventions](https://github.com/ASSERT-KTH/assert-research-agent/blob/main/CONVENTIONS.md), shared with the [research agent](https://github.com/ASSERT-KTH/assert-research-agent), which enforces them while the work is done; `osaudit` checks them afterwards, from the repository alone.
 
@@ -144,14 +145,6 @@ A quote is ` ``...'' ` with a citation in the same sentence (the nearest after i
 ### Schema URLs
 
 Every structured data file names its schema in a mandatory `schema` key, the URL of a JSON Schema in [assert-research-agent/schemas](https://github.com/ASSERT-KTH/assert-research-agent/tree/main/schemas): `osaudit.toml` itself (`audit-v1`; without it the audit cannot run, exit 2), the results `provenance` block (`osaudit run` writes it), the front matter of audited Markdown documents, pre-registrations (`[study] prereg/*.md`) and exploration logs (`[study] explore/*.md`). `osaudit schema` reports `schema/missing` and `schema/unknown` (a URL that is not the schema for that kind of file); `run --prereg` refuses a pre-registration without it.
-
-## Release
-
-Bump `version` in `pyproject.toml` and `osaudit/__init__.py` (a test checks they agree) and push to `main`. The publish workflow tests that commit, publishes it to PyPI, then tags it `v<version>` with a GitHub release. A push whose version is already tagged publishes nothing.
-
-## Status
-
-`numbers` (LaTeX, PDF, Markdown), `quotes` (LaTeX, PDF), `results`, `study`, `schema` and `run` are implemented. References are checked by a separate tool, [check-hallucinations](https://github.com/ASSERT-KTH/check-hallucinations); cross-references and reviews are specified in the [conventions](https://github.com/ASSERT-KTH/assert-research-agent/blob/main/CONVENTIONS.md) and not built.
 
 ## License
 
