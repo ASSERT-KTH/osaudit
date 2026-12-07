@@ -15,9 +15,12 @@ Rules, for every confirmatory results file:
   study/data-reused        an input was seen before the run: same sha256 as an input of a
                            non-confirmatory result whose run (`now`) is not later than this
                            one's, or overlapping the data_seen path of a log first committed
-                           no later than this run. Exploring a confirmatory result's data
-                           afterwards does not undo the confirmation (the data is then spent
-                           for any later registration, which this same rule refuses).
+                           before this run: in the history of the run's commit (an order that
+                           survives a rebase), or, outside it, with a committer date no later
+                           than the run (a secondary signal, which can only add findings).
+                           Exploring a confirmatory result's data afterwards does not undo
+                           the confirmation (the data is then spent for any later
+                           registration, which this same rule refuses).
 """
 
 from __future__ import annotations
@@ -91,10 +94,23 @@ def overlaps(a: str, b: str) -> bool:
 @dataclass
 class Seen:
     """Data looked at outside a confirmatory run: input hashes and paths, each with who saw it and
-    when (the run's `now`, or a log's first commit time, as ISO 8601)."""
+    when (the run's `now`, or a log's first commit time, as ISO 8601). A log's paths also carry
+    its first commit, so that order is decided by ancestry: None for a log not committed yet
+    (seen before any run), "" for a run's input (ordered by `now` alone)."""
 
     hashes: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
-    paths: list[tuple[str, str, str]] = field(default_factory=list)
+    paths: list[tuple[str, str, str, str | None]] = field(default_factory=list)
+
+    def path_before(self, root: Path, path: str, commit: str,
+                    now: str) -> tuple[str, str] | None:
+        """(seen path, who) for a seen path overlapping `path` before the run at `commit`."""
+        for p, who, when, first in self.paths:
+            if not overlaps(path, p):
+                continue
+            if (first is None or (first and _git.is_ancestor(root, first, commit))
+                    or _not_after(when, now)):
+                return p, who
+        return None
 
 
 def _not_after(when: str, now: str) -> bool:
@@ -114,7 +130,7 @@ def seen(root: Path, results: list[tuple[str, _provenance.Provenance]],
             continue
         for i in prov.inputs:
             out.hashes.setdefault(i["sha256"], []).append((name, prov.now))
-            out.paths.append((i["path"], name, prov.now))
+            out.paths.append((i["path"], name, prov.now, ""))
         if prov.study:
             logs.add(prov.study)
     for log in sorted(logs):
@@ -126,7 +142,7 @@ def seen(root: Path, results: list[tuple[str, _provenance.Provenance]],
             first = _git.first_commit(root, log)
             # An uncommitted log is being written now: its data counts as seen before any run.
             when = _git.commit_time(root, first) if first else "0001-01-01T00:00:00+00:00"
-            out.paths += [(p, log, when) for p in fm["data_seen"] if isinstance(p, str)]
+            out.paths += [(p, log, when, first) for p in fm["data_seen"] if isinstance(p, str)]
     return out
 
 
@@ -177,8 +193,7 @@ def confirmatory(root: Path, prov: _provenance.Provenance,
                         f"input {i['path']} has the sha256 of an input of {earlier[0]}, which is "
                         "not confirmatory and ran no later than this run"))
             continue
-        hit = next(((p, who) for p, who, when in data_seen.paths
-                    if overlaps(i["path"], p) and _not_after(when, prov.now)), None)
+        hit = data_seen.path_before(root, i["path"], prov.commit, prov.now)
         if hit:
             out.append(("study/data-reused",
                         f"input {i['path']} overlaps {hit[0]}, "

@@ -126,7 +126,7 @@ A pre-registration and an exploration log are Markdown files with TOML front mat
 - `study/not-preregistered`: its pre-registration is committed at the run's commit, with valid front matter (hypothesis, data, alpha, m, correction, ...);
 - `study/prereg-mismatch`: the command runs a registered experiment, and every input is inside the registered data;
 - `study/amended`: the registration did not change between its first commit and the run without an `[[amendments]]` entry, and no amendment was made after data was seen;
-- `study/data-reused`: no input was seen before the run, as an input of an exploratory or unlabelled result whose run (`now`) is not later (same sha256, under any name), or in the `data_seen` of an exploration log first committed no later than the run. Exploring a confirmed result's data afterwards leaves the confirmation intact, but spends the data: a later `run --prereg` on it is refused.
+- `study/data-reused`: no input was seen before the run, as an input of an exploratory or unlabelled result whose run (`now`) is not later (same sha256, under any name), or in the `data_seen` of an exploration log committed before the run: in the history of its commit (git ancestry, which survives a rebase), or else with a committer date no later than the run. Exploring a confirmed result's data afterwards leaves the confirmation intact, but spends the data: a later `run --prereg` on it is refused.
 
 A results file without a mode is unlabelled: never confirmatory, silent for these rules. When some results are exploratory, a printed number traced only to them (or a derivation with an exploratory operand) must say "exploratory" in its paragraph (in a PDF, its page): `numbers/exploratory-unlabelled`.
 

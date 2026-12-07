@@ -56,6 +56,13 @@ def commit_time(root: Path, commit: str) -> str:
     return _git(root, "show", "-s", "--format=%cI", commit).strip()
 
 
+def is_ancestor(root: Path, a: str, b: str) -> bool:
+    """Commit `a` is `b` or one of its ancestors: an order that survives any rebase."""
+    r = subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", a, b],
+                       capture_output=True)
+    return r.returncode == 0
+
+
 def tracked(root: Path, path: str) -> bool:
     return bool(_git(root, "ls-files", "--", path).strip())
 

@@ -330,3 +330,12 @@ def test_data_explored_after_a_confirmation_is_spent_for_a_new_one(
     monkeypatch.setenv("OSAUDIT_NOW", "2026-03-06T00:00:00+00:00")
     assert run("--prereg", "prereg/count.md", out="results/again.json") == 2
     refused(capsys, "study/data-reused")
+
+
+def test_rebased_log_still_counts_as_seen(
+        repo: Path, capsys: pytest.CaptureFixture[str]) -> None:  # issue #11
+    """A rebase resets committer dates: the log looks later than the run, but is in its history."""
+    (repo / "explore/peek.md").write_text(LOG.replace('"data/train.csv"', '"data/test"'))
+    commit(repo, date="2026-03-05T00:00:00+00:00")  # after the run's now (2026-03-02)
+    assert run("--prereg", "prereg/count.md") == 2
+    refused(capsys, "study/data-reused")
