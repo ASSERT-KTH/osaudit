@@ -147,6 +147,21 @@ A pre-registration and an exploration log are Markdown files with TOML front mat
 - `study/not-preregistered`: its pre-registration is committed at the run's commit, with valid front matter (hypothesis, data, alpha, m, correction, ...);
 - `study/prereg-mismatch`: the command runs a registered experiment, and every input is inside the registered data;
 - `study/amended`: the registration did not change between its first commit and the run without an `[[amendments]]` entry, and no amendment was made after data was seen. The finding names each commit that changed it unrecorded, and says whether `data_seen = false` is certain (none of the registered data was committed yet at that commit);
+- `study/amended`, scoped: an amendment made after data was seen makes the whole result exploratory, unless it has a `scope`. A registration may name its decisions and the checks that gate them, and an amendment may then name the ones it touches:
+
+  ```toml
+  decisions = ["H1", "H2"]            # the registered decisions (tests)
+  [checks]
+  integrity = ["H1", "H2"]            # a registered check, and the decisions it gates
+  [[amendments]]
+  date = "2026-10-22"
+  data_seen = true
+  what = "H2 threshold 0.6 -> 0.5"
+  why = "..."
+  scope = ["H2"]                      # decisions or checks; a check counts as every decision it gates
+  ```
+
+  The decisions in the scope of a post-data amendment, and those gated by the checks in it, are exploratory; the others stay confirmatory. `run --prereg` records each decision's mode in the provenance (`"decisions": {"H1": "confirmatory", "H2": "exploratory"}`), and `study/amended` reports an affected decision the provenance does not mark exploratory. When the scopes cover every decision, the result is exploratory, as without a scope. Numbers of the paper are still labelled per results file, not per decision;
 - `study/data-reused`: no input was seen before the run, as an input of an exploratory or unlabelled result whose run (`now`) is not later (same sha256, under any name), or in the `data_seen` of an exploration log committed before the run: in the history of its commit (git ancestry, which survives a rebase), or else with a committer date no later than the run. Exploring a confirmed result's data afterwards leaves the confirmation intact, but spends the data: a later `run --prereg` on it is refused.
 
 A results file without a mode is unlabelled: never confirmatory, silent for these rules. When some results are exploratory, a printed number traced only to them (or a derivation with an exploratory operand) must say "exploratory" in its paragraph (in a PDF, its page): `numbers/exploratory-unlabelled`.

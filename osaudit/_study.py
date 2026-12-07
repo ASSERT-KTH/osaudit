@@ -11,7 +11,10 @@ Rules, for every confirmatory results file:
   study/prereg-mismatch    the command runs no registered experiment, or an input is outside
                            the registered data
   study/amended            the pre-registration changed between its first commit and the run
-                           without an [[amendments]] entry, or was amended after data was seen
+                           without an [[amendments]] entry, or was amended after data was seen:
+                           an amendment without `scope` makes the whole result exploratory; one
+                           with `scope` only the decisions it names and those gated by the checks
+                           it names, which the provenance must mark exploratory in `decisions`
   study/data-reused        an input was seen before the run: same sha256 as an input of a
                            non-confirmatory result whose run (`now`) is not later than this
                            one's, or overlapping the data_seen path of a log first committed
@@ -68,6 +71,16 @@ def prereg_problems(fm: dict[str, Any]) -> list[str]:
         out.append(f"correction must be one of {', '.join(CORRECTIONS)}")
     elif correction == "none" and isinstance(m, int) and m > 1:
         out.append(f'correction "none" with m = {m} tests')
+    decisions = fm.get("decisions", [])
+    if not (isinstance(decisions, list) and all(isinstance(d, str) and d for d in decisions)
+            and len(set(decisions)) == len(decisions)):
+        out.append("decisions must be a list of distinct names (H1, H2, ...)")
+        decisions = []
+    checks = fm.get("checks", {})
+    if not (isinstance(checks, dict) and all(
+            isinstance(g, list) and all(d in decisions for d in g) for g in checks.values())):
+        out.append("checks must map each check to the decisions it gates, named in decisions")
+        checks = {}
     amendments = fm.get("amendments", [])
     if not isinstance(amendments, list):
         out.append("amendments must be an array of tables ([[amendments]])")
@@ -76,6 +89,14 @@ def prereg_problems(fm: dict[str, Any]) -> list[str]:
             if not (isinstance(a, dict) and isinstance(a.get("data_seen"), bool)
                     and all(str(a.get(k, "")).strip() for k in ("date", "what", "why"))):
                 out.append("each [[amendments]] needs date, data_seen (true/false), what, why")
+                break
+            scope = a.get("scope")
+            if scope is not None and not (
+                    isinstance(scope, list) and scope
+                    and all(isinstance(s, str) and (s in decisions or s in checks)
+                            for s in scope)):
+                out.append(f"scope of the amendment of {a.get('date')} must list decisions or "
+                           "checks the registration names (decisions, [checks])")
                 break
     return out
 
@@ -184,11 +205,7 @@ def confirmatory(root: Path, prov: _provenance.Provenance, data_seen: Seen,
     unrecorded = _unrecorded_changes(root, prov.study, prov.commit, text, fm, working)
     if unrecorded:
         out.append(("study/amended", _amended_message(root, prov.study, unrecorded, fm["data"])))
-    for a in fm.get("amendments", []):
-        if a["data_seen"]:
-            out.append(("study/amended",
-                        f"{prov.study} was amended on {a['date']} after data was seen: "
-                        "the result is exploratory"))
+    out += _post_data(prov, fm)
     for i in prov.inputs:
         earlier = [who for who, when in data_seen.hashes.get(i["sha256"], [])
                    if _not_after(when, prov.now)]
@@ -203,6 +220,49 @@ def confirmatory(root: Path, prov: _provenance.Provenance, data_seen: Seen,
                         f"input {i['path']} overlaps {hit[0]}, "
                         f"seen by {hit[1]} no later than this run"))
     return out
+
+
+def affected(fm: dict[str, Any]) -> set[str] | None:
+    """The registered decisions that amendments after data was seen can affect: those in their
+    `scope`, and those gated by the checks in their `scope`. None: the whole registration (an
+    amendment without a scope, or a registration without decisions)."""
+    decisions, checks = fm.get("decisions", []), fm.get("checks", {})
+    out: set[str] = set()
+    for a in fm.get("amendments", []):
+        if not a["data_seen"]:
+            continue
+        if not decisions or a.get("scope") is None:
+            return None
+        for s in a["scope"]:
+            out |= set(checks.get(s, [])) if s in checks else {s}
+    return None if decisions and out >= set(decisions) else out
+
+
+def decision_modes(fm: dict[str, Any]) -> dict[str, str] | None:
+    """The mode of each registered decision, for the provenance of a confirmatory run; None when
+    the registration names no decisions."""
+    hit = affected(fm)
+    if not fm.get("decisions") or hit is None:
+        return None
+    return {d: "exploratory" if d in hit else "confirmatory" for d in fm["decisions"]}
+
+
+def _post_data(prov: _provenance.Provenance, fm: dict[str, Any]) -> list[tuple[str, str]]:
+    post = [a for a in fm.get("amendments", []) if a["data_seen"]]
+    if not post:
+        return []
+    hit = affected(fm)
+    if hit is None:
+        return [("study/amended", f"{prov.study} was amended on {a['date']} after data was "
+                 f"seen{'' if a.get('scope') is None else ', affecting every decision'}: "
+                 "the result is exploratory") for a in post]
+    unmarked = sorted(d for d in hit if (prov.decisions or {}).get(d) != "exploratory")
+    if not unmarked:
+        return []
+    return [("study/amended",
+             f"{', '.join(unmarked)} of {prov.study} affected by amendments after data was seen "
+             f"({', '.join(a['date'] for a in post)}): the provenance must mark them exploratory "
+             "in decisions (osaudit run --prereg writes it)")]
 
 
 def _amendments(text: str | None) -> int:
@@ -241,6 +301,21 @@ def _amended_message(root: Path, study: str, commits: list[str], data: list[str]
             "data_seen = false only if no one had seen any of its data yet")
     return (f"{study} changed without an [[amendments]] entry in {named}: append one entry "
             f"per change (date, what, why; {seen}) and rerun")
+
+
+def registered_modes(root: Path, study: str | None, working: bool = False) -> dict[str, str] | None:
+    """`decision_modes` of the pre-registration `study`, committed at HEAD (or in the working tree
+    for a dry run); None when it is absent or invalid (the run is then refused for that)."""
+    if not study:
+        return None
+    try:
+        text = (root / study).read_text() if working else _git.show(root, _git.head(root), study)
+    except OSError:
+        return None
+    fm, _ = front_matter(text) if text is not None else (None, "")
+    if fm is None or prereg_problems(fm):
+        return None
+    return decision_modes(fm)
 
 
 def precheck(root: Path, output: str,

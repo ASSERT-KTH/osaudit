@@ -413,3 +413,55 @@ def test_dry_run_needs_prereg(repo: Path, capsys: pytest.CaptureFixture[str]) ->
     assert main(["run", "--dry-run", "--input", "data/test", "-o", "results/x.json", "--",
                  sys.executable, "experiments/count.py", "data/test"]) == 2
     assert "give --prereg" in capsys.readouterr().err
+
+
+# Amendments scoped to the decisions they affect (issue #8)
+SCOPED = """\
+decisions = ["H1", "H2"]
+[checks]
+integrity = {gates}
+[[amendments]]
+date = "2026-03-01"
+data_seen = true
+what = "integrity tolerance 1e-9 -> 1e-6"
+why = "float32 accuracies"
+scope = {scope}
+"""
+
+
+def scoped(repo: Path, gates: str = '["H1"]', scope: str = '["integrity"]') -> None:
+    (repo / "prereg/count.md").write_text(
+        PREREG.format(amendments=SCOPED.format(gates=gates, scope=scope))
+        .replace("m = 1\ncorrection = \"none\"", "m = 2\ncorrection = \"holm\""))
+    commit(repo)
+
+
+def test_scoped_amendment_keeps_other_decisions_confirmatory(repo: Path) -> None:
+    scoped(repo)
+    assert run("--prereg", "prereg/count.md") == 0
+    p = json.loads((repo / "results/count.json").read_text())["provenance"]
+    assert p["decisions"] == {"H1": "exploratory", "H2": "confirmatory"}
+    commit(repo)
+    assert audit(repo) == []  # known-negative
+
+
+def test_scoped_amendment_unmarked_in_provenance(repo: Path) -> None:
+    scoped(repo, scope='["H2"]')
+    fake_confirmatory(repo)  # written by hand: no decisions
+    [(rule, msg)] = audit(repo)
+    assert rule == "study/amended" and msg.startswith("H2 of prereg/count.md affected")
+
+
+def test_scoped_check_gating_everything_is_whole_study(
+        repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A moved check launders every decision it lets through."""
+    scoped(repo, gates='["H1", "H2"]')
+    assert run("--prereg", "prereg/count.md") == 2
+    refused(capsys, "affecting every decision: the result is exploratory")
+
+
+def test_scope_must_name_registered_names(
+        repo: Path, capsys: pytest.CaptureFixture[str]) -> None:  # boundary
+    scoped(repo, scope='["H3"]')
+    assert run("--prereg", "prereg/count.md") == 2
+    refused(capsys, "scope of the amendment of 2026-03-01 must list")

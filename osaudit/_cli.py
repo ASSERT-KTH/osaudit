@@ -144,10 +144,12 @@ def _run(args: argparse.Namespace) -> int:
             print("osaudit run: --dry-run checks a pre-registration: give --prereg FILE",
                   file=sys.stderr)
             return 2
+        decisions = _study.registered_modes(root, study, args.dry_run) if args.prereg else None
         refusals = _provenance.run(
             root, cmd, args.input_paths, args.output, instruments(root, out_rel), mode, study,
             _study.precheck(root, out_rel, args.dry_run) if mode else None,
-            [(Path(p), source) for p, source in args.external], args.no_input, args.dry_run)
+            [(Path(p), source) for p, source in args.external], args.no_input, args.dry_run,
+            decisions)
         if refusals:
             sys.stdout.write("".join(f"{study}:1: {r}\n" for r in refusals))
             return 1

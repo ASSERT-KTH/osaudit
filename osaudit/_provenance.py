@@ -14,6 +14,8 @@
       "study": "prereg/2026-10-19-x.md",    # with mode: the pre-registration, or the log
       "osaudit": "0.4.0",
       "verified": [{"commit": "<40 hex>", "osaudit": "0.8.0"}],  # optional: see `verify`
+      "decisions": {"H1": "confirmatory", "H2": "exploratory"},  # optional: per registered
+                                            # decision, when an amendment after data scoped some
       "environment": {                      # optional: see `ENV_KEY`
         "python": "3.12.3", "packages": {"vllm": "0.6.3"},
         "models": {"meta-llama/Llama-3.1-8B": "<snapshot revision>"}, "host": "gpu1"}
@@ -97,6 +99,7 @@ class Provenance:
     study: str | None = None
     verified: tuple[str, ...] = ()
     environment: dict[str, Any] | None = None
+    decisions: dict[str, str] | None = None
 
     @property
     def base(self) -> str:
@@ -155,8 +158,12 @@ def parse(doc: Any) -> tuple[Provenance | None, str]:
     env = p.get(ENV_KEY)
     if env is not None and not isinstance(env, dict):
         return None, f"{ENV_KEY} must be an object"
+    decisions = p.get("decisions")
+    if decisions is not None and not (isinstance(decisions, dict) and all(
+            v in MODES for v in decisions.values())):
+        return None, f"decisions must map each decision to {' or '.join(MODES)}"
     return Provenance(cmd, str(p.get("cwd", ".")), inputs, p["commit"], p["now"],
-                      mode, study, tuple(v["commit"] for v in verified), env), ""
+                      mode, study, tuple(v["commit"] for v in verified), env, decisions), ""
 
 
 def first_difference(a: Any, b: Any, path: str = "") -> str | None:
@@ -233,7 +240,7 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         instruments: list[str] | None = None, mode: str | None = None, study: str | None = None,
         precheck: Callable[[Provenance], list[str]] | None = None,
         external: list[tuple[Path, str]] | None = None, no_input: str | None = None,
-        dry_run: bool = False) -> list[str]:
+        dry_run: bool = False, decisions: dict[str, str] | None = None) -> list[str]:
     """Run an instrument and write its results with their provenance to `output`.
 
     The recorded commit holds only if the instruments are committed: those must be clean
@@ -283,14 +290,17 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
                for i, source in external]
     cwd = _shown(Path.cwd(), root)
     if precheck is not None:
-        problems = precheck(Provenance(cmd, cwd, hashed, commit, now, mode, study))
+        problems = precheck(Provenance(cmd, cwd, hashed, commit, now, mode, study,
+                                       decisions=decisions))
         if dry_run:
             return problems
         if problems:
             raise RunError("refused: " + "; ".join(problems))
     out = execute(cmd, Path.cwd(), now)
     env = take_environment(out)
-    labels = {"mode": mode, "study": study} if mode else {}
+    labels: dict[str, Any] = {"mode": mode, "study": study} if mode else {}
+    if decisions:
+        labels["decisions"] = decisions
     why = {"no_input": no_input} if no_input is not None else {}
     out[KEY] = {"schema": SCHEMA, "command": cmd, "cwd": cwd, "inputs": hashed, **why,
                 "commit": commit, "now": now, **labels, "osaudit": __version__,
