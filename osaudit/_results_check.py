@@ -7,6 +7,8 @@ Rules (static, the default, runnable without the inputs):
                           file was written) instead of the recorded time anchor
   results/unused          an inline clock exemption on a line without a clock call, or a
                           [[results.manual]] or [[results.depends]] entry naming no results file
+  results/env-drift       a run reports another environment (python, a package version, a
+                          model revision) than the first run of the same study and instruments
 
 A results file is stale when one of its instruments changed since its commit, or since the last
 commit at which `osaudit run --verify` reproduced it: those of its [[results.depends]] entry, the
@@ -26,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Any
 
 from . import _git, _provenance
 from ._config import Config
@@ -75,6 +78,7 @@ def check(cfg: Config, inputs: bool = False, rerun: bool = False,
     findings = wall_clock(cfg)
     manual = {m.file: m for m in cfg.manual}
     files = {cfg.rel(f): f for f in cfg.results}
+    runs: dict[tuple[str | None, tuple[str, ...]], list[tuple[str, str, int, Any]]] = {}
     for kind, entries in (("manual", cfg.manual), ("depends", cfg.depends)):
         for e in entries:
             if e.file not in files:
@@ -91,6 +95,9 @@ def check(cfg: Config, inputs: bool = False, rerun: bool = False,
             continue
         instruments = [cfg.rel(p) for p in cfg.instruments_of(name, prov.command)]
         line = _line_of_key(text, _provenance.KEY)
+        if prov.environment is not None:
+            runs.setdefault((prov.study, tuple(instruments)), []).append(
+                (prov.now, name, _line_of_key(text, _provenance.ENV_KEY), prov.environment))
         _git.head(cfg.root)  # raises GitError outside a repository: the audit cannot run
         if not _git.has_commit(cfg.root, prov.base):
             findings.append(Finding(name, line, "results/stale",
@@ -120,8 +127,26 @@ def check(cfg: Config, inputs: bool = False, rerun: bool = False,
                 continue
             recorded = {k: v for k, v in doc.items() if k != _provenance.KEY}
             again.pop(_provenance.KEY, None)
+            if _provenance.ENV_KEY not in recorded:
+                again.pop(_provenance.ENV_KEY, None)
             d = _provenance.first_difference(recorded, again)
             if d is not None:
                 findings.append(Finding(name, line, "results/not-reproduced",
                                         f"rerun of {' '.join(prov.command)} differs at {d}"))
+    findings += env_drift(runs)
     return sorted(findings, key=lambda f: (f.file, f.line, f.rule, f.message))
+
+
+def env_drift(runs: dict[Any, list[tuple[str, str, int, Any]]]) -> list[Finding]:
+    """Within one study and one set of instruments, each run against the first one (by `now`)."""
+    out = []
+    for group in runs.values():
+        group.sort(key=lambda r: (r[0], r[1]))
+        _, first, _, base = group[0]
+        for _, name, line, env in group[1:]:
+            diff = _provenance.environment_diff(base, env)
+            if diff:
+                out.append(Finding(name, line, "results/env-drift",
+                                   f"environment differs from {first}, a run of the same study "
+                                   f"and instruments: {'; '.join(diff)}"))
+    return out

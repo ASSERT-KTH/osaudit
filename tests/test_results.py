@@ -387,3 +387,51 @@ def test_verify_refuses_changed_input_and_dirty_tree(
     (repo / "data.txt").write_text("changed\n")
     assert verify() == 2
     assert "no longer has its recorded sha256" in capsys.readouterr().err
+
+
+# The remote environment in the provenance (issue #5)
+ENV_INSTRUMENT = """\
+import json, os, sys
+env = {"python": "3.12.3", "packages": {"vllm": os.environ["VLLM"]},
+       "models": {os.environ["MODEL"]: os.environ["REV"]}, "host": "gpu1"}
+print(json.dumps({"score": 0.5, "environment": env}))
+"""
+
+
+def env_run(monkeypatch: pytest.MonkeyPatch, out: str, vllm: str = "0.6.3",
+            model: str = "org/llama", rev: str = "abc") -> int:
+    monkeypatch.setenv("VLLM", vllm)
+    monkeypatch.setenv("MODEL", model)
+    monkeypatch.setenv("REV", rev)
+    return main(["run", "--no-input", "stimuli in env.py", "-o", out, "--",
+                 sys.executable, "env.py"])
+
+
+def test_environment_moves_into_provenance(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / "env.py").write_text(ENV_INSTRUMENT)
+    commit(repo)
+    monkeypatch.setenv("OSAUDIT_NOW", "2026-03-03T00:00:00+00:00")
+    assert env_run(monkeypatch, "results/e1.json") == 0
+    doc = json.loads((repo / "results/e1.json").read_text())
+    assert "environment" not in doc and doc["score"] == 0.5
+    assert doc["provenance"]["environment"]["packages"] == {"vllm": "0.6.3"}
+    # another model is not a drift (known-negative); a moved revision or package is
+    monkeypatch.setenv("OSAUDIT_NOW", "2026-03-04T00:00:00+00:00")
+    assert env_run(monkeypatch, "results/e2.json", model="org/qwen", rev="zzz") == 0
+    assert audit(repo, "--rerun") == []
+    monkeypatch.setenv("OSAUDIT_NOW", "2026-03-05T00:00:00+00:00")
+    assert env_run(monkeypatch, "results/e3.json", vllm="0.7.0", rev="def") == 0
+    found = json.loads(results_json(repo))
+    [drift] = [f for f in found if f["rule"] == "results/env-drift"]
+    assert drift["file"] == "results/e3.json"
+    assert drift["message"].endswith(
+        "results/e1.json, a run of the same study and instruments: "
+        "packages.vllm 0.6.3 -> 0.7.0; models.org/llama abc -> def")
+
+
+def test_environment_must_be_an_object(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "bad.py").write_text('print(\'{"x": 1, "environment": "gpu1"}\')\n')
+    commit(repo)
+    assert main(["run", "--no-input", "none", "-o", "results/b.json", "--",
+                 sys.executable, "bad.py"]) == 2
+    assert "environment must be a JSON object" in capsys.readouterr().err

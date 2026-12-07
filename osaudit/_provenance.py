@@ -13,13 +13,21 @@
       "mode": "confirmatory",               # optional: confirmatory|exploratory
       "study": "prereg/2026-10-19-x.md",    # with mode: the pre-registration, or the log
       "osaudit": "0.4.0",
-      "verified": [{"commit": "<40 hex>", "osaudit": "0.8.0"}]   # optional: see `verify`
+      "verified": [{"commit": "<40 hex>", "osaudit": "0.8.0"}],  # optional: see `verify`
+      "environment": {                      # optional: see `ENV_KEY`
+        "python": "3.12.3", "packages": {"vllm": "0.6.3"},
+        "models": {"meta-llama/Llama-3.1-8B": "<snapshot revision>"}, "host": "gpu1"}
     }
 
 `now` is the time anchor: the command runs with it in `OSAUDIT_NOW`, and an instrument reads it
 instead of the clock, so a rerun computes the same ages. A directory input hashes as the sha256
 of its manifest, one `relpath<TAB>sha256` line per file, sorted: a directory that changes
 (a live log store) never matches its recorded hash.
+
+`environment` is what ran where the local command cannot see (a remote GPU host): the instrument
+prints it as a top-level `environment` object next to its results, and `run` moves it into the
+provenance, as it is not a result. `python` (version), `packages` (name: version) and `models`
+(repository: revision) are compared by `results/env-drift`; other keys are recorded only.
 
 `verified` lists the later commits at which `osaudit run --verify` reran the recorded command,
 on the recorded inputs at the recorded time anchor, and got the same results: the results hold
@@ -42,6 +50,8 @@ from typing import Any
 from . import __version__, _git
 
 KEY = "provenance"
+ENV_KEY = "environment"
+COMPARED_ENV = ("python", "packages", "models")
 ENV_NOW = "OSAUDIT_NOW"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -86,6 +96,7 @@ class Provenance:
     mode: str | None = None
     study: str | None = None
     verified: tuple[str, ...] = ()
+    environment: dict[str, Any] | None = None
 
     @property
     def base(self) -> str:
@@ -141,8 +152,11 @@ def parse(doc: Any) -> tuple[Provenance | None, str]:
             isinstance(v, dict) and isinstance(v.get("commit"), str)
             and HEX40.fullmatch(v["commit"]) for v in verified)):
         return None, "verified must list {commit: <40 hex>} entries"
+    env = p.get(ENV_KEY)
+    if env is not None and not isinstance(env, dict):
+        return None, f"{ENV_KEY} must be an object"
     return Provenance(cmd, str(p.get("cwd", ".")), inputs, p["commit"], p["now"],
-                      mode, study, tuple(v["commit"] for v in verified)), ""
+                      mode, study, tuple(v["commit"] for v in verified), env), ""
 
 
 def first_difference(a: Any, b: Any, path: str = "") -> str | None:
@@ -164,6 +178,36 @@ def first_difference(a: Any, b: Any, path: str = "") -> str | None:
                 return d
         return None
     return None if a == b and type(a) is type(b) else (path or "(the whole document)")
+
+
+def take_environment(out: dict[str, Any]) -> dict[str, Any] | None:
+    """Remove the `environment` object an instrument printed with its results, and return it."""
+    if ENV_KEY not in out:
+        return None
+    env = out.pop(ENV_KEY)
+    if not isinstance(env, dict):
+        raise RunError(f"{ENV_KEY} must be a JSON object")
+    for k in ("packages", "models"):
+        v = env.get(k, {})
+        if not (isinstance(v, dict) and all(isinstance(x, str) for x in v.values())):
+            raise RunError(f"{ENV_KEY}.{k} must map names to version strings")
+    if not isinstance(env.get("python", ""), str):
+        raise RunError(f"{ENV_KEY}.python must be a version string")
+    return env
+
+
+def environment_diff(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
+    """Where two environments disagree on what they both record: `python`, a package's version,
+    a model repository's revision. Keys one of them lacks are not a difference."""
+    out = []
+    if isinstance(a.get("python"), str) and isinstance(b.get("python"), str) and (
+            a["python"] != b["python"]):
+        out.append(f"python {a['python']} -> {b['python']}")
+    for k in ("packages", "models"):
+        x, y = a.get(k), b.get(k)
+        if isinstance(x, dict) and isinstance(y, dict):
+            out += [f"{k}.{n} {x[n]} -> {y[n]}" for n in sorted(set(x) & set(y)) if x[n] != y[n]]
+    return out
 
 
 def execute(cmd: list[str], cwd: Path, now: str, timeout: float | None = None) -> Any:
@@ -245,10 +289,12 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         if problems:
             raise RunError("refused: " + "; ".join(problems))
     out = execute(cmd, Path.cwd(), now)
+    env = take_environment(out)
     labels = {"mode": mode, "study": study} if mode else {}
     why = {"no_input": no_input} if no_input is not None else {}
     out[KEY] = {"schema": SCHEMA, "command": cmd, "cwd": cwd, "inputs": hashed, **why,
-                "commit": commit, "now": now, **labels, "osaudit": __version__}
+                "commit": commit, "now": now, **labels, "osaudit": __version__,
+                **({ENV_KEY: env} if env is not None else {})}
     output.write_text(json.dumps(out, indent=1) + "\n")
     return []
 
@@ -291,9 +337,11 @@ def verify(root: Path, output: Path, instruments: list[str] | None = None,
     again = execute(prov.command, prov.resolve(root, prov.cwd), prov.now)
     again.pop(KEY, None)
     recorded = {k: v for k, v in doc.items() if k != KEY}
+    env = None if ENV_KEY in recorded else take_environment(again)  # older: kept as a result
     d = first_difference(recorded, again)
     if d is not None:
         raise RunError(f"not reproduced: the rerun differs at {d}; {output} is unchanged "
                        "(osaudit run, without --verify, replaces it)")
-    doc[KEY].setdefault("verified", []).append({"commit": commit, "osaudit": __version__})
+    doc[KEY].setdefault("verified", []).append(
+        {"commit": commit, "osaudit": __version__, **({ENV_KEY: env} if env is not None else {})})
     output.write_text(json.dumps(doc, indent=1) + "\n")

@@ -108,6 +108,15 @@ A run that reads no data (the stimuli live in the instrument's code, a generatio
 
 The instrument prints its results as a JSON object on stdout, and reads the time anchor from `$OSAUDIT_NOW` instead of the clock. Its instruments must be committed; `run` refuses otherwise. A clock read that is justified carries `# osaudit: allow results/wall-clock -- <reason>` on its line.
 
+What ran where the local command cannot see (a remote GPU host) is reported by the instrument itself, as a top-level `environment` object next to its results; `run` moves it into the provenance, since it is not a result:
+
+```json
+{"accuracy": 0.81, "environment": {"python": "3.12.3", "packages": {"vllm": "0.6.3", "inspect-ai": "0.3.40"},
+                                   "models": {"meta-llama/Llama-3.1-8B": "<snapshot revision>"}, "host": "gpu1"}}
+```
+
+`osaudit results` reports `results/env-drift` when a run records another `python`, another version of a package, or another revision of a model repository than the first run (by `now`) of the same study and instruments; a model or package one of them lacks is not a drift, and other keys are recorded only.
+
 When an instrument changes in a way that cannot affect a result (a new option for another run), its results file becomes `results/stale`. Instead of replacing it, verify it:
 
     osaudit run --verify -o study/results/survey.json
