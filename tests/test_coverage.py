@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,9 +15,10 @@ from osaudit._coverage import report
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def coverage(root: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
+def coverage(root: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     assert main(["coverage", "--root", str(root), "--json"]) == 0
-    return json.loads(capsys.readouterr().out)
+    data: dict[str, Any] = json.loads(capsys.readouterr().out)
+    return data
 
 
 def test_clean_fixture_inventory(capsys: pytest.CaptureFixture[str]) -> None:
