@@ -108,6 +108,12 @@ A run that reads no data (the stimuli live in the instrument's code, a generatio
 
 The instrument prints its results as a JSON object on stdout, and reads the time anchor from `$OSAUDIT_NOW` instead of the clock. Its instruments must be committed; `run` refuses otherwise. A clock read that is justified carries `# osaudit: allow results/wall-clock -- <reason>` on its line.
 
+When an instrument changes in a way that cannot affect a result (a new option for another run), its results file becomes `results/stale`. Instead of replacing it, verify it:
+
+    osaudit run --verify -o study/results/survey.json
+
+This reruns the recorded command at HEAD, on the recorded inputs (which must still have their sha256) at the recorded time anchor. If the results are the same, it appends `{"commit": HEAD}` to the provenance's `verified` list, and `results/stale` then measures from that commit; the original commit and anchor stay recorded. If they differ, nothing changes (exit 2).
+
 An existing Python verifier can keep its assertions and human-readable output. Add a global `result = {...}` dictionary or a zero-argument `def result(): return {...}` containing the values it actually verifies, then run it through the standard adapter:
 
     osaudit run --input data/answers.csv -o results.json -- python -m osaudit._legacy_adapter verify.py

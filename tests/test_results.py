@@ -330,3 +330,60 @@ def test_empty_inputs_without_reason_is_malformed(repo: Path) -> None:
     doc["provenance"]["inputs"] = []
     (repo / "results/r.json").write_text(json.dumps(doc))
     assert ("results/r.json", 1, "results/no-provenance") in audit(repo)
+
+
+# A verified rerun clears staleness (issue #7)
+def verify(*flags: str) -> int:
+    return main(["run", "--verify", "-o", "results/r.json", *flags])
+
+
+def test_verified_rerun_clears_stale(repo: Path) -> None:
+    (repo / "inst.py").write_text(INSTRUMENT + "# a --tag option that cannot change r.json\n")
+    commit(repo)
+    assert [r for _, _, r in audit(repo)] == ["results/stale"]  # known-positive
+    before = json.loads((repo / "results/r.json").read_text())["provenance"]
+    assert verify() == 0
+    after = json.loads((repo / "results/r.json").read_text())["provenance"]
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=True).stdout.strip()
+    assert after["verified"] == [{"commit": head, "osaudit": after["osaudit"]}]
+    assert (after["commit"], after["now"]) == (before["commit"], before["now"])  # history kept
+    commit(repo)
+    assert audit(repo) == []  # known-negative
+    assert verify() == 0  # boundary: nothing new to verify, nothing appended
+    assert len(json.loads((repo / "results/r.json").read_text())["provenance"]["verified"]) == 1
+    (repo / "inst.py").write_text(INSTRUMENT + "# again\n")
+    commit(repo)
+    assert any("(verified rerun)" in m for m in
+               [f["message"] for f in json.loads(results_json(repo))])
+
+
+def results_json(root: Path) -> str:
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        main(["results", "--root", str(root), "--json"])
+    return buf.getvalue()
+
+
+def test_verify_refuses_different_results(repo: Path,
+                                          capsys: pytest.CaptureFixture[str]) -> None:
+    text = (repo / "results/r.json").read_text()
+    (repo / "inst.py").write_text(INSTRUMENT.replace("len(lines)", "len(lines) + 1"))
+    commit(repo)
+    assert verify() == 2
+    assert "not reproduced: the rerun differs at lines" in capsys.readouterr().err
+    assert (repo / "results/r.json").read_text() == text  # unchanged
+
+
+def test_verify_refuses_changed_input_and_dirty_tree(
+        repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "inst.py").write_text(INSTRUMENT + "# edit\n")
+    assert verify() == 2
+    assert "commit first" in capsys.readouterr().err
+    commit(repo)
+    (repo / "data.txt").write_text("changed\n")
+    assert verify() == 2
+    assert "no longer has its recorded sha256" in capsys.readouterr().err

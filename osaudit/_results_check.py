@@ -8,8 +8,9 @@ Rules (static, the default, runnable without the inputs):
   results/unused          an inline clock exemption on a line without a clock call, or a
                           [[results.manual]] or [[results.depends]] entry naming no results file
 
-A results file is stale when one of its instruments changed: those of its [[results.depends]]
-entry, or every instrument of [results] instruments.
+A results file is stale when one of its instruments changed since its commit, or since the last
+commit at which `osaudit run --verify` reproduced it: those of its [[results.depends]] entry, the
+instruments its command names, or every instrument of [results] instruments.
 With --inputs:
   results/input-missing   a recorded input does not exist
   results/input-changed   a recorded input no longer has its recorded sha256
@@ -25,7 +26,6 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
 
 from . import _git, _provenance
 from ._config import Config
@@ -70,26 +70,6 @@ def _line_of_key(text: str, key: str) -> int:
     return text.count("\n", 0, i) + 1 if i >= 0 else 1
 
 
-def _first_difference(a: Any, b: Any, path: str = "") -> str | None:
-    if isinstance(a, dict) and isinstance(b, dict):
-        for k in sorted(set(a) | set(b)):
-            if k not in a or k not in b:
-                return f"{path}.{k}" if path else k
-            d = _first_difference(a[k], b[k], f"{path}.{k}" if path else k)
-            if d is not None:
-                return d
-        return None
-    if isinstance(a, list) and isinstance(b, list):
-        if len(a) != len(b):
-            return f"{path} (length {len(a)} against {len(b)})"
-        for i, (x, y) in enumerate(zip(a, b, strict=True)):
-            d = _first_difference(x, y, f"{path}[{i}]")
-            if d is not None:
-                return d
-        return None
-    return None if a == b and type(a) is type(b) else (path or "(the whole document)")
-
-
 def check(cfg: Config, inputs: bool = False, rerun: bool = False,
           timeout: float | None = None) -> list[Finding]:
     findings = wall_clock(cfg)
@@ -112,15 +92,17 @@ def check(cfg: Config, inputs: bool = False, rerun: bool = False,
         instruments = [cfg.rel(p) for p in cfg.instruments_of(name, prov.command)]
         line = _line_of_key(text, _provenance.KEY)
         _git.head(cfg.root)  # raises GitError outside a repository: the audit cannot run
-        if not _git.has_commit(cfg.root, prov.commit):
+        if not _git.has_commit(cfg.root, prov.base):
             findings.append(Finding(name, line, "results/stale",
-                                    f"commit {prov.commit[:12]} is not in the repository"))
+                                    f"commit {prov.base[:12]} is not in the repository"))
         else:
-            changed = _git.changed_since(cfg.root, prov.commit, instruments)
+            changed = _git.changed_since(cfg.root, prov.base, instruments)
             if changed:
+                since = f"{prov.base[:12]}{' (verified rerun)' if prov.verified else ''}"
                 findings.append(Finding(
                     name, line, "results/stale",
-                    f"instruments changed since {prov.commit[:12]}: {', '.join(changed)}"))
+                    f"instruments changed since {since}: {', '.join(changed)}; rerun, or "
+                    "osaudit run --verify -o FILE if they cannot change the results"))
         if inputs:
             for i in prov.inputs:
                 p = prov.resolve(cfg.root, i["path"])
@@ -138,7 +120,7 @@ def check(cfg: Config, inputs: bool = False, rerun: bool = False,
                 continue
             recorded = {k: v for k, v in doc.items() if k != _provenance.KEY}
             again.pop(_provenance.KEY, None)
-            d = _first_difference(recorded, again)
+            d = _provenance.first_difference(recorded, again)
             if d is not None:
                 findings.append(Finding(name, line, "results/not-reproduced",
                                         f"rerun of {' '.join(prov.command)} differs at {d}"))

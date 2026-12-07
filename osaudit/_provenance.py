@@ -12,13 +12,18 @@
       "now": "2026-10-19T10:00:00+00:00",
       "mode": "confirmatory",               # optional: confirmatory|exploratory
       "study": "prereg/2026-10-19-x.md",    # with mode: the pre-registration, or the log
-      "osaudit": "0.4.0"
+      "osaudit": "0.4.0",
+      "verified": [{"commit": "<40 hex>", "osaudit": "0.8.0"}]   # optional: see `verify`
     }
 
 `now` is the time anchor: the command runs with it in `OSAUDIT_NOW`, and an instrument reads it
 instead of the clock, so a rerun computes the same ages. A directory input hashes as the sha256
 of its manifest, one `relpath<TAB>sha256` line per file, sorted: a directory that changes
 (a live log store) never matches its recorded hash.
+
+`verified` lists the later commits at which `osaudit run --verify` reran the recorded command,
+on the recorded inputs at the recorded time anchor, and got the same results: the results hold
+for the instruments as they are at the last of them, which is what `results/stale` measures from.
 """
 
 from __future__ import annotations
@@ -80,6 +85,13 @@ class Provenance:
     now: str
     mode: str | None = None
     study: str | None = None
+    verified: tuple[str, ...] = ()
+
+    @property
+    def base(self) -> str:
+        """The latest commit whose instruments produce these results: the run's, or the last
+        verified rerun's."""
+        return self.verified[-1] if self.verified else self.commit
 
     def resolve(self, root: Path, path: str) -> Path:
         p = Path(path)
@@ -124,8 +136,34 @@ def parse(doc: Any) -> tuple[Provenance | None, str]:
         return None, "study must be the path of the pre-registration or exploration log"
     if mode is None and study is not None:
         return None, "study without a mode"
+    verified = p.get("verified", [])
+    if not (isinstance(verified, list) and all(
+            isinstance(v, dict) and isinstance(v.get("commit"), str)
+            and HEX40.fullmatch(v["commit"]) for v in verified)):
+        return None, "verified must list {commit: <40 hex>} entries"
     return Provenance(cmd, str(p.get("cwd", ".")), inputs, p["commit"], p["now"],
-                      mode, study), ""
+                      mode, study, tuple(v["commit"] for v in verified)), ""
+
+
+def first_difference(a: Any, b: Any, path: str = "") -> str | None:
+    """The first path at which two JSON documents differ, or None when equal."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            if k not in a or k not in b:
+                return f"{path}.{k}" if path else k
+            d = first_difference(a[k], b[k], f"{path}.{k}" if path else k)
+            if d is not None:
+                return d
+        return None
+    if isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return f"{path} (length {len(a)} against {len(b)})"
+        for i, (x, y) in enumerate(zip(a, b, strict=True)):
+            d = first_difference(x, y, f"{path}[{i}]")
+            if d is not None:
+                return d
+        return None
+    return None if a == b and type(a) is type(b) else (path or "(the whole document)")
 
 
 def execute(cmd: list[str], cwd: Path, now: str, timeout: float | None = None) -> Any:
@@ -213,3 +251,49 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
                 "commit": commit, "now": now, **labels, "osaudit": __version__}
     output.write_text(json.dumps(out, indent=1) + "\n")
     return []
+
+
+def verify(root: Path, output: Path, instruments: list[str] | None = None,
+           cmd: list[str] | None = None) -> None:
+    """Rerun the command recorded in `output`, at HEAD, and record that it reproduced the results.
+
+    The recorded inputs must still have their sha256, the instruments be committed, and the
+    rerun (at the recorded time anchor, in the recorded cwd) print the same results; then HEAD
+    is appended to `verified`, and `results/stale` measures from it. Otherwise nothing changes.
+    """
+    root = root.resolve()
+    try:
+        doc = json.loads(output.read_text())
+    except (OSError, ValueError) as e:
+        raise RunError(f"{output}: {e}") from e
+    prov, why = parse(doc)
+    if prov is None:
+        raise RunError(f"{output}: {why}: nothing to verify")
+    if cmd and cmd != prov.command:
+        raise RunError(f"--verify reruns the recorded command {' '.join(prov.command)}; "
+                       "omit the command or give that one")
+    for i in prov.inputs:
+        p = prov.resolve(root, i["path"])
+        if not p.exists():
+            raise RunError(f"input {i['path']} is missing")
+        if sha256(p) != i["sha256"]:
+            raise RunError(f"input {i['path']} no longer has its recorded sha256")
+    out_rel = _shown(output, root)
+    dirty = [p for p in _git.dirty(root)
+             if p != out_rel and (instruments is None or p in instruments)]
+    if dirty:
+        raise RunError(f"commit first, the tree is not clean: {', '.join(dirty[:5])}")
+    commit = _git.head(root)
+    changed = [p for p in _git.changed_since(root, prov.base, instruments or ["."])
+               if p != out_rel]
+    if not changed:
+        return  # already the results of these instruments
+    again = execute(prov.command, prov.resolve(root, prov.cwd), prov.now)
+    again.pop(KEY, None)
+    recorded = {k: v for k, v in doc.items() if k != KEY}
+    d = first_difference(recorded, again)
+    if d is not None:
+        raise RunError(f"not reproduced: the rerun differs at {d}; {output} is unchanged "
+                       "(osaudit run, without --verify, replaces it)")
+    doc[KEY].setdefault("verified", []).append({"commit": commit, "osaudit": __version__})
+    output.write_text(json.dumps(doc, indent=1) + "\n")

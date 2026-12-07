@@ -105,6 +105,10 @@ def parser() -> argparse.ArgumentParser:
                            "unless `osaudit study` would accept the result")
     mode.add_argument("--explore", metavar="FILE",
                       help="an EXPLORATORY run, logged in this exploration log")
+    run.add_argument("--verify", action="store_true",
+                     help="rerun the command recorded in OUTPUT at HEAD (same inputs, same time "
+                          "anchor); if it prints the same results, record HEAD as verified, so "
+                          "results/stale measures from it; otherwise change nothing (exit 2)")
     run.add_argument("--dry-run", action="store_true",
                      help="with --prereg: check the pre-registration as it is in the working "
                           "tree (committed or not) against this exact command and inputs, without "
@@ -115,6 +119,16 @@ def parser() -> argparse.ArgumentParser:
 
 def _run(args: argparse.Namespace) -> int:
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
+    if args.verify:
+        root = args.root.resolve()
+        try:
+            output = args.output.resolve()
+            out_rel = str(output.relative_to(root)) if output.is_relative_to(root) else str(output)
+            _provenance.verify(root, args.output, instruments(root, out_rel), cmd)
+        except (_provenance.RunError, ConfigError, GitError, OSError, ValueError) as e:
+            print(f"osaudit run --verify: {e}", file=sys.stderr)
+            return 2
+        return 0
     if not cmd:
         print("osaudit run: no command (put it after --)", file=sys.stderr)
         return 2
