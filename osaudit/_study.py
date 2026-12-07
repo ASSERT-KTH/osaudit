@@ -171,15 +171,9 @@ def confirmatory(root: Path, prov: _provenance.Provenance,
             out.append(("study/prereg-mismatch",
                         f"input {i['path']} is not in the data of {prov.study}: "
                         f"{', '.join(fm['data'])}"))
-    first = _git.first_commit(root, prov.study)
-    first_text = _git.show(root, first, prov.study) if first else None
-    if first_text is not None and first_text != text:
-        first_fm, _ = front_matter(first_text)
-        before = len((first_fm or {}).get("amendments", []))
-        if len(fm.get("amendments", [])) <= before:
-            out.append(("study/amended",
-                        f"{prov.study} changed since its first commit {first[:12] if first else ''}"
-                        " without an [[amendments]] entry"))
+    unrecorded = _unrecorded_changes(root, prov.study, prov.commit, text, fm)
+    if unrecorded:
+        out.append(("study/amended", _amended_message(root, prov.study, unrecorded, fm["data"])))
     for a in fm.get("amendments", []):
         if a["data_seen"]:
             out.append(("study/amended",
@@ -199,6 +193,45 @@ def confirmatory(root: Path, prov: _provenance.Provenance,
                         f"input {i['path']} overlaps {hit[0]}, "
                         f"seen by {hit[1]} no later than this run"))
     return out
+
+
+def _amendments(text: str | None) -> int:
+    fm, _ = front_matter(text) if text is not None else (None, "")
+    a = (fm or {}).get("amendments", [])
+    return len(a) if isinstance(a, list) else 0
+
+
+def _unrecorded_changes(root: Path, study: str, commit: str, text: str,
+                        fm: dict[str, Any]) -> list[str]:
+    """The commits that changed `study` after its first commit without adding an amendment, when
+    the registration at `commit` (`text`) has fewer amendments than changes need: [] otherwise."""
+    commits = _git.history(root, commit, study)
+    if not commits:
+        return []
+    first_text = _git.show(root, commits[0], study)
+    if first_text is None or first_text == text or len(fm.get("amendments", [])) > _amendments(
+            first_text):
+        return []
+    out, prev = [], first_text
+    for c in commits[1:]:
+        cur = _git.show(root, c, study)
+        if cur is None:
+            continue
+        if cur != prev and _amendments(cur) <= _amendments(prev):
+            out.append(c)
+        prev = cur
+    return out or [commits[-1]]
+
+
+def _amended_message(root: Path, study: str, commits: list[str], data: list[str]) -> str:
+    """Which commits changed the registration unrecorded, and the entry that records each."""
+    named = ", ".join(f"{c[:12]} ({_git.commit_time(root, c)[:10]})" for c in commits)
+    early = [c for c in commits if not _git.files_at(root, c, data)]
+    seen = ("data_seen = false: none of its data was committed yet"
+            if len(early) == len(commits) else
+            "data_seen = false only if no one had seen any of its data yet")
+    return (f"{study} changed without an [[amendments]] entry in {named}: append one entry "
+            f"per change (date, what, why; {seen}) and rerun")
 
 
 def precheck(root: Path, output: str) -> Callable[[_provenance.Provenance], list[str]]:

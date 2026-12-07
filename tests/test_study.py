@@ -339,3 +339,34 @@ def test_rebased_log_still_counts_as_seen(
     commit(repo, date="2026-03-05T00:00:00+00:00")  # after the run's now (2026-03-02)
     assert run("--prereg", "prereg/count.md") == 2
     refused(capsys, "study/data-reused")
+
+
+def test_amended_message_names_commits_and_entry(repo: Path) -> None:  # issue #10
+    (repo / "prereg/count.md").write_text(PREREG.format(amendments="").replace("0.05", "0.1"))
+    commit(repo)
+    changed = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
+                             text=True, check=True).stdout.strip()
+    fake_confirmatory(repo)
+    [(rule, msg)] = audit(repo)
+    assert rule == "study/amended" and changed[:12] in msg and "(2026-03-01)" in msg
+    # data/test was committed with the registration: osaudit cannot tell it was unseen
+    assert "data_seen = false only if no one had seen any of its data yet" in msg
+
+
+def test_amended_message_change_before_data(repo: Path) -> None:
+    """A change committed before any of the registered data exists predates the data."""
+    fresh = PREREG.format(amendments="").replace('"data/test"', '"data/fresh"')
+    (repo / "prereg/count.md").write_text(fresh)
+    git(repo, "rm", "-q", "-r", "data/test")
+    commit(repo)
+    (repo / "prereg/count.md").write_text(fresh.replace("0.05", "0.1"))
+    commit(repo)
+    (repo / "data/fresh").mkdir()
+    (repo / "data/fresh/a.csv").write_text("x\n")
+    commit(repo)
+    fake_confirmatory(repo)
+    doc = json.loads((repo / "results/fake.json").read_text())
+    doc["provenance"]["inputs"][0]["path"] = "data/fresh"
+    (repo / "results/fake.json").write_text(json.dumps(doc))
+    [(rule, msg)] = audit(repo)
+    assert "data_seen = false: none of its data was committed yet" in msg

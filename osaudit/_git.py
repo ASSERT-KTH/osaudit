@@ -51,6 +51,17 @@ def first_commit(root: Path, path: str) -> str | None:
     return out[-1] if out else None
 
 
+def history(root: Path, commit: str, path: str) -> list[str]:
+    """The commits up to `commit` that touched `path`, oldest first."""
+    return _git(root, "log", "--format=%H", "--reverse", commit, "--", path).split()
+
+
+def files_at(root: Path, commit: str, paths: list[str]) -> list[str]:
+    """The files under `paths` (relative to `root`) committed at `commit`."""
+    return _git(root, "ls-tree", "-r", "--name-only", commit, "--",
+                *(f"./{p}" for p in paths)).splitlines()
+
+
 def commit_time(root: Path, commit: str) -> str:
     """The committer date of `commit`, ISO 8601 with its time zone."""
     return _git(root, "show", "-s", "--format=%cI", commit).strip()
