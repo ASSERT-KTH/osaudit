@@ -90,7 +90,11 @@ def parser() -> argparse.ArgumentParser:
                "python study/survey.py data/answers.csv")
     run.add_argument("--root", type=Path, default=Path("."), help="repository of the instruments")
     run.add_argument("--input", type=Path, action="append", default=[], dest="input_paths",
-                     help="an input file or directory (repeat for each)")
+                     help="an input file or directory inside the repository (repeat for each)")
+    run.add_argument("--external", nargs=2, action="append", default=[],
+                     metavar=("PATH", "SOURCE"),
+                     help="an input outside the repository, with where others can get it "
+                          "(a URL or a description); recorded with its sha256 and SOURCE")
     run.add_argument("-o", "--output", type=Path, required=True, help="results file to write")
     mode = run.add_mutually_exclusive_group()
     mode.add_argument("--prereg", metavar="FILE",
@@ -116,7 +120,8 @@ def _run(args: argparse.Namespace) -> int:
             study = Path(study).resolve().relative_to(root).as_posix()
         mode = "confirmatory" if args.prereg else "exploratory" if args.explore else None
         _provenance.run(root, cmd, args.input_paths, args.output, instruments(root, out_rel),
-                        mode, study, _study.precheck(root, out_rel) if mode else None)
+                        mode, study, _study.precheck(root, out_rel) if mode else None,
+                        [(Path(p), source) for p, source in args.external])
     except (_provenance.RunError, ConfigError, GitError, OSError, ValueError) as e:
         print(f"osaudit run: {e}", file=sys.stderr)
         return 2

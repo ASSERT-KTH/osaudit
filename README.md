@@ -98,6 +98,10 @@ Produce each results file through `osaudit run`, which records its provenance (c
 
     osaudit run --input data/answers.csv -o study/results/survey.json -- python study/survey.py data/answers.csv
 
+Every `--input` is inside the repository, so that anyone with a clone can resolve it. An input that lives elsewhere (a scratch directory, a dataset too large to commit) is declared with `--external PATH SOURCE`, where SOURCE says where to get it (a URL, or a description); the provenance records its absolute path, its sha256 and its `source`:
+
+    osaudit run --external /data/swebench.parquet https://huggingface.co/datasets/x/swebench -o results/r.json -- python study/r.py /data/swebench.parquet
+
 The instrument prints its results as a JSON object on stdout, and reads the time anchor from `$OSAUDIT_NOW` instead of the clock. Its instruments must be committed; `run` refuses otherwise. A clock read that is justified carries `# osaudit: allow results/wall-clock -- <reason>` on its line.
 
 An existing Python verifier can keep its assertions and human-readable output. Add a global `result = {...}` dictionary or a zero-argument `def result(): return {...}` containing the values it actually verifies, then run it through the standard adapter:

@@ -5,6 +5,8 @@
       "command": ["python", "study/survey.py", "data/answers.csv"],
       "cwd": ".",
       "inputs": [{"path": "data/answers.csv", "sha256": "e3b0..."}],
+                                            # an input outside the repository (--external) has
+                                            # its absolute path and a "source": URL or description
       "commit": "<40 hex: git HEAD, tree clean, when the command ran>",
       "now": "2026-10-19T10:00:00+00:00",
       "mode": "confirmatory",               # optional: confirmatory|exploratory
@@ -100,6 +102,8 @@ def parse(doc: Any) -> tuple[Provenance | None, str]:
         if not (isinstance(i, dict) and isinstance(i.get("path"), str)
                 and isinstance(i.get("sha256"), str) and HEX64.fullmatch(i["sha256"])):
             return None, f"input {i!r} must have a path and a 64-hex sha256"
+        if "source" in i and not (isinstance(i["source"], str) and i["source"].strip()):
+            return None, f"input {i['path']}: source must be a non-empty string"
     if not (isinstance(p.get("commit"), str) and HEX40.fullmatch(p["commit"])):
         return None, "commit must be the 40-hex git commit of the instruments"
     try:
@@ -140,7 +144,8 @@ def execute(cmd: list[str], cwd: Path, now: str, timeout: float | None = None) -
 
 def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         instruments: list[str] | None = None, mode: str | None = None, study: str | None = None,
-        precheck: Callable[[Provenance], list[str]] | None = None) -> None:
+        precheck: Callable[[Provenance], list[str]] | None = None,
+        external: list[tuple[Path, str]] | None = None) -> None:
     """Run an instrument and write its results with their provenance to `output`.
 
     The recorded commit holds only if the instruments are committed: those must be clean
@@ -150,11 +155,22 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
     run that `osaudit study` would reject is refused before it sees the data).
     """
     root = root.resolve()
-    if not inputs:
+    external = external or []
+    if not inputs and not external:
         raise RunError("declare every input with --input")
-    for i in inputs:
+    for i in [*inputs, *(p for p, _ in external)]:
         if not i.exists():
             raise RunError(f"input {i} does not exist")
+    for i in inputs:
+        if not i.resolve().is_relative_to(root):
+            raise RunError(f"input {i} is outside the repository, where nobody else can resolve "
+                           f"it: declare it with --external {i} SOURCE (a URL or a description "
+                           "of where to get it)")
+    for i, source in external:
+        if i.resolve().is_relative_to(root):
+            raise RunError(f"external input {i} is inside the repository: declare it with --input")
+        if not source.strip():
+            raise RunError(f"external input {i} needs a SOURCE: a URL or a description")
     out_rel = _shown(output, root)
     dirty = [p for p in _git.dirty(root)
              if p != out_rel and (instruments is None or p in instruments)]
@@ -163,6 +179,8 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
     now = os.environ.get(ENV_NOW) or datetime.now(UTC).isoformat(timespec="seconds")
     commit = _git.head(root)
     hashed = [{"path": _shown(i, root), "sha256": sha256(i)} for i in inputs]
+    hashed += [{"path": _shown(i, root), "sha256": sha256(i), "source": source}
+               for i, source in external]
     cwd = _shown(Path.cwd(), root)
     if precheck is not None:
         problems = precheck(Provenance(cmd, cwd, hashed, commit, now, mode, study))

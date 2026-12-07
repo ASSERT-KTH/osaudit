@@ -269,3 +269,43 @@ def test_unmatched_command_falls_back_to_all(repo: Path) -> None:
     (repo / "other.py").write_text("print('{}')\n")
     commit(repo)
     assert [r for _, _, r in audit(repo)] == ["results/stale"]
+
+
+# Inputs others can resolve (issue #12)
+def test_outside_input_refused(repo: Path, tmp_path_factory: pytest.TempPathFactory,
+                               capsys: pytest.CaptureFixture[str]) -> None:  # known-positive
+    outside = tmp_path_factory.mktemp("scratch") / "data.txt"
+    outside.write_text("x\n")
+    assert main(["run", "--input", str(outside), "-o", "results/o.json", "--",
+                 sys.executable, "inst.py", str(outside)]) == 2
+    err = capsys.readouterr().err
+    assert "outside the repository" in err and f"--external {outside} SOURCE" in err
+    assert not (repo / "results/o.json").exists()
+
+
+def test_external_input_recorded_with_source(
+        repo: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    outside = tmp_path_factory.mktemp("scratch") / "data.txt"
+    outside.write_text("x\n")
+    url = "https://zenodo.org/records/1/data.txt"
+    assert main(["run", "--external", str(outside), url, "-o", "results/o.json", "--",
+                 sys.executable, "inst.py", str(outside)]) == 0
+    inputs = json.loads((repo / "results/o.json").read_text())["provenance"]["inputs"]
+    assert inputs == [{"path": str(outside.resolve()), "sha256": sha256(outside), "source": url}]
+    assert audit(repo, "--inputs") == []  # parses, and the input is still there
+
+
+def test_external_inside_repository_refused(
+        repo: Path, capsys: pytest.CaptureFixture[str]) -> None:  # boundary
+    assert main(["run", "--external", "data.txt", "here", "-o", "results/o.json", "--",
+                 sys.executable, "inst.py", "data.txt"]) == 2
+    assert "inside the repository: declare it with --input" in capsys.readouterr().err
+
+
+def test_empty_source_refused(repo: Path, tmp_path_factory: pytest.TempPathFactory,
+                              capsys: pytest.CaptureFixture[str]) -> None:
+    outside = tmp_path_factory.mktemp("scratch") / "data.txt"
+    outside.write_text("x\n")
+    assert main(["run", "--external", str(outside), " ", "-o", "results/o.json", "--",
+                 sys.executable, "inst.py", str(outside)]) == 2
+    assert "needs a SOURCE" in capsys.readouterr().err
