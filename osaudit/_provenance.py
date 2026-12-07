@@ -7,6 +7,7 @@
       "inputs": [{"path": "data/answers.csv", "sha256": "e3b0..."}],
                                             # an input outside the repository (--external) has
                                             # its absolute path and a "source": URL or description
+      "no_input": "stimuli are in study/x.py",  # instead of inputs (run --no-input): why none
       "commit": "<40 hex: git HEAD, tree clean, when the command ran>",
       "now": "2026-10-19T10:00:00+00:00",
       "mode": "confirmatory",               # optional: confirmatory|exploratory
@@ -95,9 +96,13 @@ def parse(doc: Any) -> tuple[Provenance | None, str]:
     cmd = p.get("command")
     if not (isinstance(cmd, list) and cmd and all(isinstance(c, str) for c in cmd)):
         return None, "command must be a non-empty list of strings"
-    inputs = p.get("inputs")
-    if not isinstance(inputs, list) or not inputs:
-        return None, "inputs must list every input, with its sha256"
+    inputs, no_input = p.get("inputs"), p.get("no_input")
+    if no_input is not None and not (isinstance(no_input, str) and no_input.strip()):
+        return None, "no_input must say why the run reads no input"
+    if not isinstance(inputs, list) or not (inputs or no_input):
+        return None, "inputs must list every input, with its sha256 (or no_input say why none)"
+    if inputs and no_input:
+        return None, "inputs and no_input together"
     for i in inputs:
         if not (isinstance(i, dict) and isinstance(i.get("path"), str)
                 and isinstance(i.get("sha256"), str) and HEX64.fullmatch(i["sha256"])):
@@ -145,7 +150,7 @@ def execute(cmd: list[str], cwd: Path, now: str, timeout: float | None = None) -
 def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         instruments: list[str] | None = None, mode: str | None = None, study: str | None = None,
         precheck: Callable[[Provenance], list[str]] | None = None,
-        external: list[tuple[Path, str]] | None = None) -> None:
+        external: list[tuple[Path, str]] | None = None, no_input: str | None = None) -> None:
     """Run an instrument and write its results with their provenance to `output`.
 
     The recorded commit holds only if the instruments are committed: those must be clean
@@ -156,8 +161,14 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
     """
     root = root.resolve()
     external = external or []
-    if not inputs and not external:
-        raise RunError("declare every input with --input")
+    if no_input is not None:
+        if inputs or external:
+            raise RunError("--no-input with inputs: declare the inputs, or why there are none")
+        if not no_input.strip():
+            raise RunError("--no-input needs a REASON: why the run reads no data")
+    elif not inputs and not external:
+        raise RunError("declare every input with --input, or --no-input REASON when the "
+                       "stimuli live in the code")
     for i in [*inputs, *(p for p, _ in external)]:
         if not i.exists():
             raise RunError(f"input {i} does not exist")
@@ -188,6 +199,7 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
             raise RunError("refused: " + "; ".join(problems))
     out = execute(cmd, Path.cwd(), now)
     labels = {"mode": mode, "study": study} if mode else {}
-    out[KEY] = {"schema": SCHEMA, "command": cmd, "cwd": cwd, "inputs": hashed,
+    why = {"no_input": no_input} if no_input is not None else {}
+    out[KEY] = {"schema": SCHEMA, "command": cmd, "cwd": cwd, "inputs": hashed, **why,
                 "commit": commit, "now": now, **labels, "osaudit": __version__}
     output.write_text(json.dumps(out, indent=1) + "\n")

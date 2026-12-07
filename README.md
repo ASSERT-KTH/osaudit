@@ -102,6 +102,10 @@ Every `--input` is inside the repository, so that anyone with a clone can resolv
 
     osaudit run --external /data/swebench.parquet https://huggingface.co/datasets/x/swebench -o results/r.json -- python study/r.py /data/swebench.parquet
 
+A run that reads no data (the stimuli live in the instrument's code, a generation run) says why with `--no-input REASON`; the provenance then records `"inputs": []` and that `no_input` reason:
+
+    osaudit run --no-input "the 40 prompts are in study/gen.py" -o results/gen.json -- python study/gen.py
+
 The instrument prints its results as a JSON object on stdout, and reads the time anchor from `$OSAUDIT_NOW` instead of the clock. Its instruments must be committed; `run` refuses otherwise. A clock read that is justified carries `# osaudit: allow results/wall-clock -- <reason>` on its line.
 
 An existing Python verifier can keep its assertions and human-readable output. Add a global `result = {...}` dictionary or a zero-argument `def result(): return {...}` containing the values it actually verifies, then run it through the standard adapter:

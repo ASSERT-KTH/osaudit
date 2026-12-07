@@ -309,3 +309,24 @@ def test_empty_source_refused(repo: Path, tmp_path_factory: pytest.TempPathFacto
     assert main(["run", "--external", str(outside), " ", "-o", "results/o.json", "--",
                  sys.executable, "inst.py", str(outside)]) == 2
     assert "needs a SOURCE" in capsys.readouterr().err
+
+
+# A run without data (issue #6)
+def test_no_input_needs_a_reason(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    gen = [sys.executable, "-c", "print('{\"n\": 3}')"]
+    assert main(["run", "-o", "results/g.json", "--", *gen]) == 2
+    assert "--no-input REASON" in capsys.readouterr().err  # known-positive: still refused
+    assert main(["run", "--no-input", "stimuli in the code", "--input", "data.txt",
+                 "-o", "results/g.json", "--", *gen]) == 2  # boundary: both
+    assert main(["run", "--no-input", "stimuli are in the command", "-o", "results/g.json",
+                 "--", *gen]) == 0
+    p = json.loads((repo / "results/g.json").read_text())["provenance"]
+    assert p["inputs"] == [] and p["no_input"] == "stimuli are in the command"
+    assert audit(repo, "--inputs", "--rerun") == []  # known-negative
+
+
+def test_empty_inputs_without_reason_is_malformed(repo: Path) -> None:
+    doc = json.loads((repo / "results/r.json").read_text())
+    doc["provenance"]["inputs"] = []
+    (repo / "results/r.json").write_text(json.dumps(doc))
+    assert ("results/r.json", 1, "results/no-provenance") in audit(repo)
