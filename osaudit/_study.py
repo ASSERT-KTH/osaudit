@@ -146,12 +146,22 @@ def seen(root: Path, results: list[tuple[str, _provenance.Provenance]],
     return out
 
 
-def confirmatory(root: Path, prov: _provenance.Provenance,
-                 data_seen: Seen) -> list[tuple[str, str]]:
-    """(rule, message) for every way `prov` fails to be a confirmatory result."""
+def confirmatory(root: Path, prov: _provenance.Provenance, data_seen: Seen,
+                 working: bool = False) -> list[tuple[str, str]]:
+    """(rule, message) for every way `prov` fails to be a confirmatory result.
+
+    `working`: judge the pre-registration as it is in the working tree, committed or not (a dry
+    run, before committing it), rather than as committed at the run's commit.
+    """
     if not prov.study:
         return [("study/not-preregistered", 'mode "confirmatory" without a "study" file')]
-    text = _git.show(root, prov.commit, prov.study)
+    if working:
+        try:
+            text: str | None = (root / prov.study).read_text()
+        except OSError:
+            return [("study/not-preregistered", f"no pre-registration {prov.study}")]
+    else:
+        text = _git.show(root, prov.commit, prov.study)
     if text is None:
         return [("study/not-preregistered",
                  f"{prov.study} is not committed at {prov.commit[:12]}, the commit of the run")]
@@ -171,7 +181,7 @@ def confirmatory(root: Path, prov: _provenance.Provenance,
             out.append(("study/prereg-mismatch",
                         f"input {i['path']} is not in the data of {prov.study}: "
                         f"{', '.join(fm['data'])}"))
-    unrecorded = _unrecorded_changes(root, prov.study, prov.commit, text, fm)
+    unrecorded = _unrecorded_changes(root, prov.study, prov.commit, text, fm, working)
     if unrecorded:
         out.append(("study/amended", _amended_message(root, prov.study, unrecorded, fm["data"])))
     for a in fm.get("amendments", []):
@@ -202,31 +212,30 @@ def _amendments(text: str | None) -> int:
 
 
 def _unrecorded_changes(root: Path, study: str, commit: str, text: str,
-                        fm: dict[str, Any]) -> list[str]:
+                        fm: dict[str, Any], working: bool = False) -> list[str]:
     """The commits that changed `study` after its first commit without adding an amendment, when
-    the registration at `commit` (`text`) has fewer amendments than changes need: [] otherwise."""
-    commits = _git.history(root, commit, study)
-    if not commits:
+    the registration at `commit` (`text`) has fewer amendments than changes need: [] otherwise.
+    With `working`, `text` is the working-tree file, and "" names its uncommitted change."""
+    versions = [(c, t) for c in _git.history(root, commit, study)
+                if (t := _git.show(root, c, study)) is not None]
+    if working and versions and versions[-1][1] != text:
+        versions.append(("", text))
+    if not versions:
         return []
-    first_text = _git.show(root, commits[0], study)
-    if first_text is None or first_text == text or len(fm.get("amendments", [])) > _amendments(
-            first_text):
+    first_text = versions[0][1]
+    if first_text == text or len(fm.get("amendments", [])) > _amendments(first_text):
         return []
-    out, prev = [], first_text
-    for c in commits[1:]:
-        cur = _git.show(root, c, study)
-        if cur is None:
-            continue
-        if cur != prev and _amendments(cur) <= _amendments(prev):
-            out.append(c)
-        prev = cur
-    return out or [commits[-1]]
+    out = [c for (_, prev), (c, cur) in zip(versions, versions[1:], strict=False)
+           if cur != prev and _amendments(cur) <= _amendments(prev)]
+    return out or [versions[-1][0]]
 
 
 def _amended_message(root: Path, study: str, commits: list[str], data: list[str]) -> str:
     """Which commits changed the registration unrecorded, and the entry that records each."""
-    named = ", ".join(f"{c[:12]} ({_git.commit_time(root, c)[:10]})" for c in commits)
-    early = [c for c in commits if not _git.files_at(root, c, data)]
+    named = ", ".join(f"{c[:12]} ({_git.commit_time(root, c)[:10]})" if c else
+                      "uncommitted changes" for c in commits)
+    early = [c for c in commits if not (_git.files_at(root, c, data) if c else
+                                        [d for d in data if (root / d).exists()])]
     seen = ("data_seen = false: none of its data was committed yet"
             if len(early) == len(commits) else
             "data_seen = false only if no one had seen any of its data yet")
@@ -234,11 +243,13 @@ def _amended_message(root: Path, study: str, commits: list[str], data: list[str]
             f"per change (date, what, why; {seen}) and rerun")
 
 
-def precheck(root: Path, output: str) -> Callable[[_provenance.Provenance], list[str]]:
+def precheck(root: Path, output: str,
+             dry_run: bool = False) -> Callable[[_provenance.Provenance], list[str]]:
     """For `osaudit run`: why a labelled run must not happen, given the provenance it would record.
 
     Confirmatory: every rule of `confirmatory`, at HEAD, against the other results files, plus a
-    clean pre-registration. Exploratory: the log exists.
+    clean pre-registration. Exploratory: the log exists. With `dry_run`, the pre-registration is
+    judged as it is in the working tree, committed or not.
     """
     root = root.resolve()
     study, files = study_context(root)
@@ -249,7 +260,7 @@ def precheck(root: Path, output: str) -> Callable[[_provenance.Provenance], list
             return [] if ok else [f"no exploration log {prov.study}"]
         if prov.mode != "confirmatory":
             return []
-        if prov.study and prov.study in _git.dirty(root):
+        if prov.study and prov.study in _git.dirty(root) and not dry_run:
             return [f"{prov.study} has uncommitted changes: commit the pre-registration first"]
         results = []
         for f in files:
@@ -261,7 +272,7 @@ def precheck(root: Path, output: str) -> Callable[[_provenance.Provenance], list
             if other is not None and name != output:
                 results.append((name, other))
         return [f"{rule}: {msg}" for rule, msg in
-                confirmatory(root, prov, seen(root, results, study.explore))]
+                confirmatory(root, prov, seen(root, results, study.explore), dry_run)]
 
     return check
 

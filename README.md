@@ -121,6 +121,12 @@ A run says which kind of result it produces, and the provenance records it (`mod
     osaudit run --prereg prereg/2026-10-21-passrate.md --input data/test -o results/passrate.json -- python experiments/passrate.py data/test
     osaudit run --explore explore/2026-10-20-look.md --input data/train.csv -o results/look.json -- python explore/look.py data/train.csv
 
+Before committing a pre-registration, check it against the exact command and inputs of the run it licenses; nothing runs, and the data need not exist yet:
+
+    osaudit run --prereg prereg/2026-10-21-passrate.md --dry-run --input data/test -o results/passrate.json -- python experiments/passrate.py data/test
+
+It prints each refusal of `run --prereg` as `FILE:1: RULE: MESSAGE` (exit 1), or nothing (exit 0); `study/amended` names an uncommitted change made without an `[[amendments]]` entry.
+
 A pre-registration and an exploration log are Markdown files with TOML front matter, in the formats of the conventions. `run --prereg` refuses, before the command sees any data, a run that `osaudit study` would reject. `osaudit study` then proves, for every confirmatory results file, from git alone:
 
 - `study/not-preregistered`: its pre-registration is committed at the run's commit, with valid front matter (hypothesis, data, alpha, m, correction, ...);

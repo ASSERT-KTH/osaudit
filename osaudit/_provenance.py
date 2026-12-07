@@ -150,7 +150,8 @@ def execute(cmd: list[str], cwd: Path, now: str, timeout: float | None = None) -
 def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         instruments: list[str] | None = None, mode: str | None = None, study: str | None = None,
         precheck: Callable[[Provenance], list[str]] | None = None,
-        external: list[tuple[Path, str]] | None = None, no_input: str | None = None) -> None:
+        external: list[tuple[Path, str]] | None = None, no_input: str | None = None,
+        dry_run: bool = False) -> list[str]:
     """Run an instrument and write its results with their provenance to `output`.
 
     The recorded commit holds only if the instruments are committed: those must be clean
@@ -158,6 +159,9 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
     regenerated in the same session may be. `mode` and `study` label the run; `precheck`,
     given the provenance to be recorded, lists why the run must not happen (a confirmatory
     run that `osaudit study` would reject is refused before it sees the data).
+
+    With `dry_run`, nothing runs: the refusals of `precheck` are returned (the tree may be
+    dirty, an input may not exist yet: it is then checked by its path alone).
     """
     root = root.resolve()
     external = external or []
@@ -170,7 +174,7 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         raise RunError("declare every input with --input, or --no-input REASON when the "
                        "stimuli live in the code")
     for i in [*inputs, *(p for p, _ in external)]:
-        if not i.exists():
+        if not i.exists() and not dry_run:
             raise RunError(f"input {i} does not exist")
     for i in inputs:
         if not i.resolve().is_relative_to(root):
@@ -185,16 +189,21 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
     out_rel = _shown(output, root)
     dirty = [p for p in _git.dirty(root)
              if p != out_rel and (instruments is None or p in instruments)]
-    if dirty:
+    if dirty and not dry_run:
         raise RunError(f"commit first, the tree is not clean: {', '.join(dirty[:5])}")
     now = os.environ.get(ENV_NOW) or datetime.now(UTC).isoformat(timespec="seconds")
     commit = _git.head(root)
-    hashed = [{"path": _shown(i, root), "sha256": sha256(i)} for i in inputs]
-    hashed += [{"path": _shown(i, root), "sha256": sha256(i), "source": source}
+    def digest(i: Path) -> str:
+        return sha256(i) if i.exists() else "0" * 64  # dry run: data not there yet
+
+    hashed = [{"path": _shown(i, root), "sha256": digest(i)} for i in inputs]
+    hashed += [{"path": _shown(i, root), "sha256": digest(i), "source": source}
                for i, source in external]
     cwd = _shown(Path.cwd(), root)
     if precheck is not None:
         problems = precheck(Provenance(cmd, cwd, hashed, commit, now, mode, study))
+        if dry_run:
+            return problems
         if problems:
             raise RunError("refused: " + "; ".join(problems))
     out = execute(cmd, Path.cwd(), now)
@@ -203,3 +212,4 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
     out[KEY] = {"schema": SCHEMA, "command": cmd, "cwd": cwd, "inputs": hashed, **why,
                 "commit": commit, "now": now, **labels, "osaudit": __version__}
     output.write_text(json.dumps(out, indent=1) + "\n")
+    return []

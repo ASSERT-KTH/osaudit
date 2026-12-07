@@ -370,3 +370,46 @@ def test_amended_message_change_before_data(repo: Path) -> None:
     (repo / "results/fake.json").write_text(json.dumps(doc))
     [(rule, msg)] = audit(repo)
     assert "data_seen = false: none of its data was committed yet" in msg
+
+
+# run --prereg --dry-run (issue #9)
+def dry(capsys: pytest.CaptureFixture[str], *flags: str, script: str = "experiments/count.py",
+        data: str = "data/test") -> tuple[int, str]:
+    capsys.readouterr()
+    code = main(["run", "--prereg", "prereg/new.md", "--dry-run", "--input", data,
+                 "-o", "results/new.json", *flags, "--", sys.executable, script, data])
+    return code, capsys.readouterr().out
+
+
+def test_dry_run_uncommitted_prereg(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "prereg/new.md").write_text(PREREG.format(amendments=""))
+    assert dry(capsys) == (0, "")  # known-negative: matches, not committed, nothing ran
+    assert not (repo / "results/new.json").exists()
+    code, out = dry(capsys, script="experiments/other.py")  # known-positive
+    assert code == 1 and out.startswith("prereg/new.md:1: study/prereg-mismatch: the command")
+    code, out = dry(capsys, data="data/train.csv")
+    assert code == 1 and "study/prereg-mismatch: input data/train.csv" in out
+    assert "study/data-reused" in out  # seen in explore/look.md
+
+
+def test_dry_run_data_not_there_yet(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "prereg/new.md").write_text(PREREG.format(amendments=""))
+    assert dry(capsys, data="data/test/future.csv") == (0, "")  # boundary: checked by path
+
+
+def test_dry_run_invalid_and_edited_prereg(repo: Path,
+                                           capsys: pytest.CaptureFixture[str]) -> None:
+    (repo / "prereg/new.md").write_text(PREREG.format(amendments="").replace("m = 1\n", ""))
+    code, out = dry(capsys)
+    assert code == 1 and "study/not-preregistered" in out and "m must be" in out
+    (repo / "prereg/new.md").write_text(PREREG.format(amendments=""))
+    commit(repo)
+    (repo / "prereg/new.md").write_text(PREREG.format(amendments="").replace("0.05", "0.1"))
+    code, out = dry(capsys)
+    assert code == 1 and "study/amended" in out and "uncommitted changes" in out
+
+
+def test_dry_run_needs_prereg(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["run", "--dry-run", "--input", "data/test", "-o", "results/x.json", "--",
+                 sys.executable, "experiments/count.py", "data/test"]) == 2
+    assert "give --prereg" in capsys.readouterr().err

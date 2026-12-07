@@ -105,6 +105,10 @@ def parser() -> argparse.ArgumentParser:
                            "unless `osaudit study` would accept the result")
     mode.add_argument("--explore", metavar="FILE",
                       help="an EXPLORATORY run, logged in this exploration log")
+    run.add_argument("--dry-run", action="store_true",
+                     help="with --prereg: check the pre-registration as it is in the working "
+                          "tree (committed or not) against this exact command and inputs, without "
+                          "running it; print each refusal as FILE:1: RULE: MESSAGE, or nothing")
     run.add_argument("cmd", nargs=argparse.REMAINDER, help="-- CMD [ARG ...]")
     return p
 
@@ -122,9 +126,17 @@ def _run(args: argparse.Namespace) -> int:
         if study:
             study = Path(study).resolve().relative_to(root).as_posix()
         mode = "confirmatory" if args.prereg else "exploratory" if args.explore else None
-        _provenance.run(root, cmd, args.input_paths, args.output, instruments(root, out_rel),
-                        mode, study, _study.precheck(root, out_rel) if mode else None,
-                        [(Path(p), source) for p, source in args.external], args.no_input)
+        if args.dry_run and mode != "confirmatory":
+            print("osaudit run: --dry-run checks a pre-registration: give --prereg FILE",
+                  file=sys.stderr)
+            return 2
+        refusals = _provenance.run(
+            root, cmd, args.input_paths, args.output, instruments(root, out_rel), mode, study,
+            _study.precheck(root, out_rel, args.dry_run) if mode else None,
+            [(Path(p), source) for p, source in args.external], args.no_input, args.dry_run)
+        if refusals:
+            sys.stdout.write("".join(f"{study}:1: {r}\n" for r in refusals))
+            return 1
     except (_provenance.RunError, ConfigError, GitError, OSError, ValueError) as e:
         print(f"osaudit run: {e}", file=sys.stderr)
         return 2
