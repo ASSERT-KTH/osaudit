@@ -6,7 +6,9 @@
       "cwd": ".",
       "inputs": [{"path": "data/answers.csv", "sha256": "e3b0..."}],
                                             # an input outside the repository (--external) has
-                                            # its absolute path and a "source": URL or description
+                                            # its absolute path and a "source": URL or description;
+                                            # a derived one (--derived-from) a "derived_from":
+                                            # {"path": <seen source>, "key": <row key>}
       "no_input": "stimuli are in study/x.py",  # instead of inputs (run --no-input): why none
       "commit": "<40 hex: git HEAD, tree clean, when the command ran>",
       "now": "2026-10-19T10:00:00+00:00",
@@ -133,6 +135,10 @@ def parse(doc: Any) -> tuple[Provenance | None, str]:
         if not (isinstance(i, dict) and isinstance(i.get("path"), str)
                 and isinstance(i.get("sha256"), str) and HEX64.fullmatch(i["sha256"])):
             return None, f"input {i!r} must have a path and a 64-hex sha256"
+        d = i.get("derived_from")
+        if d is not None and not (isinstance(d, dict) and isinstance(d.get("path"), str)
+                                  and d["path"] and isinstance(d.get("key"), str) and d["key"]):
+            return None, f"input {i['path']}: derived_from must have a path and a key"
         if "source" in i and not (isinstance(i["source"], str) and i["source"].strip()):
             return None, f"input {i['path']}: source must be a non-empty string"
     if not (isinstance(p.get("commit"), str) and HEX40.fullmatch(p["commit"])):
@@ -240,7 +246,8 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         instruments: list[str] | None = None, mode: str | None = None, study: str | None = None,
         precheck: Callable[[Provenance], list[str]] | None = None,
         external: list[tuple[Path, str]] | None = None, no_input: str | None = None,
-        dry_run: bool = False, decisions: dict[str, str] | None = None) -> list[str]:
+        dry_run: bool = False, decisions: dict[str, str] | None = None,
+        derived: list[tuple[Path, str, str]] | None = None) -> list[str]:
     """Run an instrument and write its results with their provenance to `output`.
 
     The recorded commit holds only if the instruments are committed: those must be clean
@@ -282,10 +289,20 @@ def run(root: Path, cmd: list[str], inputs: list[Path], output: Path,
         raise RunError(f"commit first, the tree is not clean: {', '.join(dirty[:5])}")
     now = os.environ.get(ENV_NOW) or datetime.now(UTC).isoformat(timespec="seconds")
     commit = _git.head(root)
+    sources = {_shown(i, root): {"path": _shown(Path(src), root), "key": key}
+               for i, src, key in derived or []}
+    unknown = sorted(set(sources) - {_shown(i, root) for i in inputs})
+    if unknown:
+        raise RunError(f"--derived-from {unknown[0]}: not an --input of this run")
+
     def digest(i: Path) -> str:
         return sha256(i) if i.exists() else "0" * 64  # dry run: data not there yet
 
-    hashed = [{"path": _shown(i, root), "sha256": digest(i)} for i in inputs]
+    hashed: list[dict[str, Any]] = [{"path": _shown(i, root), "sha256": digest(i)}
+                                    for i in inputs]
+    for h in hashed:
+        if h["path"] in sources:
+            h["derived_from"] = sources[h["path"]]
     hashed += [{"path": _shown(i, root), "sha256": digest(i), "source": source}
                for i, source in external]
     cwd = _shown(Path.cwd(), root)

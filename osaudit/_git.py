@@ -74,6 +74,14 @@ def is_ancestor(root: Path, a: str, b: str) -> bool:
     return r.returncode == 0
 
 
+def grep(root: Path, commit: str, text: str) -> list[str]:
+    """The files of `root` at `commit` that contain `text` (fixed string), relative to `root`."""
+    r = subprocess.run(["git", "-C", str(root), "grep", "-l", "-F", "-I", "-e", text, commit,
+                        "--", "."], capture_output=True, text=True)
+    prefix = f"{commit}:"
+    return [line.removeprefix(prefix) for line in r.stdout.splitlines()]
+
+
 def tracked(root: Path, path: str) -> bool:
     return bool(_git(root, "ls-files", "--", path).strip())
 

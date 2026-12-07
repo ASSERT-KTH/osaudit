@@ -465,3 +465,71 @@ def test_scope_must_name_registered_names(
     scoped(repo, scope='["H3"]')
     assert run("--prereg", "prereg/count.md") == 2
     refused(capsys, "scope of the amendment of 2026-03-01 must list")
+
+
+# Row-level holdout: an input derived from seen data (issue #4)
+PILOT = """\
++++
+schema = "https://github.com/ASSERT-KTH/assert-research-agent/blob/main/schemas/exploration-log-v1.json"
+mode = "exploratory"
+holdout = ["data/test"]
+data_seen = ["data/pool.jsonl"]
+{keys}+++
+
+# pilot on 2 of 5 problems, drawn with seed 7
+"""
+SEEN_KEYS = 'seen_keys = [{path = "data/pool.jsonl", key = "id", values = [1, 2]}]\n'
+SPLIT = "# writes the held-out problems\nSRC, DST = 'data/pool.jsonl', 'data/test/held.jsonl'\n"
+
+
+def holdout(repo: Path, held: list[int], keys: str = SEEN_KEYS) -> None:
+    (repo / "data/pool.jsonl").write_text("".join(f'{{"id": {i}}}\n' for i in range(1, 6)))
+    (repo / "data/test/held.jsonl").write_text("".join(f'{{"id": {i}}}\n' for i in held))
+    (repo / "explore/pilot.md").write_text(PILOT.format(keys=keys))
+    (repo / "tools").mkdir()
+    (repo / "tools/split.py").write_text(SPLIT)
+    commit(repo)
+
+
+def derived_run(*flags: str) -> int:
+    return run("--prereg", "prereg/count.md", *flags, data="data/test/held.jsonl")
+
+
+DERIVED = ("--derived-from", "data/test/held.jsonl", "data/pool.jsonl", "id")
+
+
+def test_derived_input_of_unseen_rows_is_clean(repo: Path) -> None:  # known-negative
+    holdout(repo, [3, 4, 5])
+    assert derived_run(*DERIVED) == 0
+    i = json.loads((repo / "results/count.json").read_text())["provenance"]["inputs"][0]
+    assert i["derived_from"] == {"path": "data/pool.jsonl", "key": "id"}
+    commit(repo)
+    assert audit(repo) == []
+
+
+def test_derived_input_with_a_seen_row(repo: Path,
+                                       capsys: pytest.CaptureFixture[str]) -> None:
+    holdout(repo, [2, 3, 4])  # known-positive: problem 2 was in the pilot
+    assert derived_run(*DERIVED) == 2
+    refused(capsys, "holds 1 id values of data/pool.jsonl seen by explore/pilot.md: 2")
+
+
+def test_derived_input_without_seen_keys(repo: Path,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    holdout(repo, [3, 4, 5], keys="")  # boundary: which rows were seen is unknown
+    assert derived_run(*DERIVED) == 2
+    refused(capsys, "no exploration log records which id values were seen")
+
+
+def test_undeclared_derivation(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    holdout(repo, [3, 4, 5])
+    assert derived_run() == 2
+    refused(capsys, "study/derived-undeclared: input data/test/held.jsonl is named by "
+                    "tools/split.py, which also names data/pool.jsonl")
+
+
+def test_derived_from_must_name_an_input(repo: Path,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    holdout(repo, [3, 4, 5])
+    assert derived_run("--derived-from", "data/other.jsonl", "data/pool.jsonl", "id") == 2
+    assert "not an --input of this run" in capsys.readouterr().err

@@ -95,6 +95,11 @@ def parser() -> argparse.ArgumentParser:
                      metavar=("PATH", "SOURCE"),
                      help="an input outside the repository, with where others can get it "
                           "(a URL or a description); recorded with its sha256 and SOURCE")
+    run.add_argument("--derived-from", nargs=3, action="append", default=[],
+                     metavar=("INPUT", "SOURCE", "KEY"),
+                     help="the --input INPUT holds rows of SOURCE (seen data), identified by "
+                          "KEY: it is unseen if none of its KEY values is in the seen_keys of "
+                          "an exploration log for SOURCE")
     run.add_argument("--no-input", metavar="REASON",
                      help="the run reads no data (stimuli in the code, generation runs): "
                           "REASON is recorded in the provenance instead of inputs")
@@ -149,7 +154,7 @@ def _run(args: argparse.Namespace) -> int:
             root, cmd, args.input_paths, args.output, instruments(root, out_rel), mode, study,
             _study.precheck(root, out_rel, args.dry_run) if mode else None,
             [(Path(p), source) for p, source in args.external], args.no_input, args.dry_run,
-            decisions)
+            decisions, [(Path(i), s, k) for i, s, k in args.derived_from])
         if refusals:
             sys.stdout.write("".join(f"{study}:1: {r}\n" for r in refusals))
             return 1

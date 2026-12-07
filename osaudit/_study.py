@@ -21,6 +21,11 @@ Rules, for every confirmatory results file:
                            before this run: in the history of the run's commit (an order that
                            survives a rebase), or, outside it, with a committer date no later
                            than the run (a secondary signal, which can only add findings).
+                           An input derived from seen data (run --derived-from INPUT SOURCE
+                           KEY) is unseen only if none of its KEY values is in the seen_keys
+                           of a log for SOURCE (and some log records them).
+  study/derived-undeclared an input named, at the run's commit, by a committed script that also
+                           names seen data, without --derived-from: perhaps a copy of seen rows.
                            Exploring a confirmatory result's data afterwards does not undo
                            the confirmation (the data is then spent for any later
                            registration, which this same rule refuses).
@@ -36,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import _git, _provenance
+from . import _git, _keys, _provenance
 from ._config import Config, study_context
 from ._findings import Finding
 from ._frontmatter import front_matter
@@ -121,17 +126,49 @@ class Seen:
 
     hashes: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     paths: list[tuple[str, str, str, str | None]] = field(default_factory=list)
+    # The rows seen, from logs' seen_keys: (path, key, values, log, when, first commit).
+    keys: list[tuple[str, str, set[str], str, str, str | None]] = field(default_factory=list)
 
     def path_before(self, root: Path, path: str, commit: str,
                     now: str) -> tuple[str, str] | None:
         """(seen path, who) for a seen path overlapping `path` before the run at `commit`."""
         for p, who, when, first in self.paths:
-            if not overlaps(path, p):
-                continue
-            if (first is None or (first and _git.is_ancestor(root, first, commit))
-                    or _not_after(when, now)):
+            if overlaps(path, p) and _before(root, when, first, commit, now):
                 return p, who
         return None
+
+    def keys_before(self, root: Path, path: str, key: str, commit: str,
+                    now: str) -> list[tuple[set[str], str]]:
+        """(values, log) of every seen_keys entry for `path` and `key` before the run."""
+        return [(v, who) for p, k, v, who, when, first in self.keys
+                if k == key and overlaps(path, p) and _before(root, when, first, commit, now)]
+
+
+def _before(root: Path, when: str, first: str | None, commit: str, now: str) -> bool:
+    """Seen at `when` (first committed at `first`) is before the run at `commit` and `now`."""
+    return (first is None or bool(first and _git.is_ancestor(root, first, commit))
+            or _not_after(when, now))
+
+
+def _seen_keys(root: Path, raw: Any) -> list[tuple[str, str, set[str]]]:
+    """The valid entries of a log's seen_keys: {path, key, values = [...]} or {path, key, file}."""
+    out = []
+    for e in raw if isinstance(raw, list) else []:
+        if not (isinstance(e, dict) and isinstance(e.get("path"), str)
+                and isinstance(e.get("key"), str)):
+            continue
+        if isinstance(e.get("values"), list):
+            values = {str(v) for v in e["values"]}
+        elif isinstance(e.get("file"), str):
+            try:
+                values = {v.strip() for v in (root / e["file"]).read_text().splitlines()
+                          if v.strip()}
+            except OSError:
+                continue
+        else:
+            continue
+        out.append((e["path"], e["key"], values))
+    return out
 
 
 def _not_after(when: str, now: str) -> bool:
@@ -164,6 +201,8 @@ def seen(root: Path, results: list[tuple[str, _provenance.Provenance]],
             # An uncommitted log is being written now: its data counts as seen before any run.
             when = _git.commit_time(root, first) if first else "0001-01-01T00:00:00+00:00"
             out.paths += [(p, log, when, first) for p in fm["data_seen"] if isinstance(p, str)]
+            out.keys += [(p, k, v, log, when, first)
+                         for p, k, v in _seen_keys(root, fm.get("seen_keys"))]
     return out
 
 
@@ -219,7 +258,64 @@ def confirmatory(root: Path, prov: _provenance.Provenance, data_seen: Seen,
             out.append(("study/data-reused",
                         f"input {i['path']} overlaps {hit[0]}, "
                         f"seen by {hit[1]} no later than this run"))
+        elif "derived_from" in i:
+            out += _derived(root, prov, i, data_seen)
+        else:
+            out += _undeclared(root, prov, i, data_seen)
     return out
+
+
+def _derived(root: Path, prov: _provenance.Provenance, i: dict[str, Any],
+             data_seen: Seen) -> list[tuple[str, str]]:
+    """A derived input of seen data is unseen when none of its key values was seen."""
+    src, key = i["derived_from"]["path"], i["derived_from"]["key"]
+    hit = data_seen.path_before(root, src, prov.commit, prov.now)
+    if not hit:
+        return []
+    logged = data_seen.keys_before(root, src, key, prov.commit, prov.now)
+    if not logged:
+        return [("study/data-reused",
+                 f"input {i['path']} is derived from {src}, seen by {hit[1]}, and no exploration "
+                 f"log records which {key} values were seen (seen_keys): all of it counts as seen")]
+    try:
+        held = _keys.keys(prov.resolve(root, i["path"]), key)
+    except _keys.KeyError_ as e:
+        return [("study/data-reused", f"cannot read the {key} values of input {i['path']}: {e}")]
+    out = []
+    for values, who in logged:
+        both = sorted(held & values)
+        if both:
+            shown = ", ".join(both[:5]) + (", ..." if len(both) > 5 else "")
+            out.append(("study/data-reused",
+                        f"input {i['path']} holds {len(both)} {key} values of {src} seen by "
+                        f"{who}: {shown}"))
+    return out
+
+
+SCRIPT_SKIP = (".md", ".json", ".jsonl", ".csv", ".tsv", ".toml", ".txt", ".parquet")
+
+
+def _undeclared(root: Path, prov: _provenance.Provenance, i: dict[str, Any],
+                data_seen: Seen) -> list[tuple[str, str]]:
+    """A committed script, other than the run's own, that names both the input and seen data."""
+    if posixpath.isabs(i["path"]):
+        return []
+    seen_paths = sorted({p for p, _, when, first in data_seen.paths
+                         if _before(root, when, first, prov.commit, prov.now)})
+    if not seen_paths:
+        return []
+    own = {posixpath.normpath(a) for a in prov.command}
+    for script in _git.grep(root, prov.commit, i["path"]):
+        if script.endswith(SCRIPT_SKIP) or posixpath.normpath(script) in own:
+            continue
+        text = _git.show(root, prov.commit, script) or ""
+        named = next((p for p in seen_paths if p in text), None)
+        if named:
+            return [("study/derived-undeclared",
+                     f"input {i['path']} is named by {script}, which also names {named}, seen "
+                     f"before this run: if {i['path']} was made from it, declare it with "
+                     f"--derived-from {i['path']} {named} KEY, and the seen rows in seen_keys")]
+    return []
 
 
 def affected(fm: dict[str, Any]) -> set[str] | None:
