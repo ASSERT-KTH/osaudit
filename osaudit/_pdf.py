@@ -1,13 +1,15 @@
 """Numbers printed in a PDF, with their page (reported as the line).
 
-Text is extracted by `pdftotext` (poppler). Masked, as in LaTeX: quotes, numbered citations
-(`[4, p. 317]`), references to parts (`Section 4.3`), list labels (`(4) Codification`), and
-lines holding only a number (page and section numbers). The reference list is skipped: from
-the last line that reads only "References" to the end.
+Text is extracted by poppler's `pdftotext`, never by a look-alike of that name. Masked, as in
+LaTeX: quotes, numbered citations (`[4, p. 317]`), references to parts (`Section 4.3`), list
+labels (`(4) Codification`), and lines holding only a number (page and section numbers). The
+reference list is skipped: from the last line that reads only "References" to the end.
 """
 
 from __future__ import annotations
 
+import functools
+import os
 import re
 import shutil
 import subprocess
@@ -28,10 +30,43 @@ class PdfError(Exception):
     pass
 
 
+ENV = "OSAUDIT_PDFTOTEXT"
+INSTALL = "install poppler-utils (apt install poppler-utils, brew install poppler)"
+
+
+def _is_poppler(exe: str) -> bool:
+    try:
+        r = subprocess.run([exe, "-v"], capture_output=True, text=True, timeout=30)
+    except OSError:
+        return False
+    return "poppler" in (r.stdout + r.stderr).lower()
+
+
+@functools.cache
+def pdftotext() -> str:
+    """The poppler `pdftotext`: from $OSAUDIT_PDFTOTEXT, else the first poppler one on PATH.
+
+    Only poppler: the page numbers and the numbers an `osaudit.toml` allows depend on its
+    output, so a look-alike earlier on PATH (another engine behind the same name) is skipped.
+    """
+    if exe := os.environ.get(ENV):
+        if not _is_poppler(exe):
+            raise PdfError(f"{ENV}={exe} is not poppler's pdftotext; {INSTALL}")
+        return exe
+    skipped = []
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        cand = shutil.which("pdftotext", path=d) if d else None
+        if cand is None or cand in skipped:
+            continue
+        if _is_poppler(cand):
+            return cand
+        skipped.append(cand)
+    why = f"skipped, not poppler: {', '.join(skipped)}; " if skipped else ""
+    raise PdfError(f"no poppler pdftotext found ({why}{INSTALL}, or set {ENV})")
+
+
 def text_of(path: Path) -> str:
-    exe = shutil.which("pdftotext")
-    if exe is None:
-        raise PdfError("pdftotext not found; install poppler-utils")
+    exe = pdftotext()
     r = subprocess.run([exe, "-layout", str(path), "-"], capture_output=True, text=True)
     if r.returncode != 0:
         raise PdfError(f"pdftotext failed on {path}: {r.stderr.strip()}")

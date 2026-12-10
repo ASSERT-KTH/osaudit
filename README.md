@@ -9,7 +9,7 @@ What a repository must contain to be auditable is specified in the [conventions]
 
     uv venv && uv pip install -e '.[dev]'
 
-PDF input needs `pdftotext` (poppler-utils).
+PDF input needs poppler's `pdftotext` (poppler-utils). osaudit takes `$OSAUDIT_PDFTOTEXT`, else the first `pdftotext` on PATH that is poppler's: another engine under that name splits pages and numbers differently, so it is skipped.
 
 ## Usage
 
