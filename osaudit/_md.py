@@ -75,4 +75,5 @@ def numbers(file: str, text: str, declared: bool = False) -> Iterator[Num]:
     masked = mask(text)
     for m in MD_NUMBER.finditer(masked):
         line = masked.count("\n", 0, m.start()) + 1
-        yield make(file, line, m.group(0).strip(), m.group(1), m.group(2), m.group(3) is not None)
+        yield make(file, line, m.group(0).strip(), m.group(2), m.group(3), m.group(4) is not None,
+                   m.group(1))

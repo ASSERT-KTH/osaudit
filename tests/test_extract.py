@@ -54,3 +54,17 @@ def test_pdf_pages_and_masks() -> None:
     nums = list(_pdf.numbers("f.pdf", text))
     assert [(n.line, n.text) for n in nums] == [(1, "1,792"), (1, "573"), (2, "67.4%")]
     assert nums[2].percent
+
+
+def test_sign_only_when_not_glued() -> None:  # boundary: ranges, names stay unsigned
+    from osaudit import _md
+    text = "A drop of -0.19, a gain of (−2.5), items 10-20, GPT-4 and 3--7.\n"
+    nums = {n.text: n.value for n in _md.numbers("f.md", text, declared=True)}
+    assert set(nums) == {"-0.19", "−2.5", "10", "20", "4", "3", "7"}  # GPT-4: an unsigned 4
+    assert nums["-0.19"] < 0 and nums["−2.5"] < 0
+    assert all(v > 0 for k, v in nums.items() if k not in ("-0.19", "−2.5"))
+
+
+def test_pdf_percent_kept_with_signed_numbers() -> None:
+    (n,) = list(_pdf.numbers("f.pdf", "A rise of 12.5% here."))
+    assert n.percent and n.decimals == 1

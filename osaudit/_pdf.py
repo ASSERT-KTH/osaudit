@@ -86,5 +86,5 @@ def numbers(file: str, text: str) -> Iterator[Num]:
         for pat in (QUOTE, CITATION, PART, LONE_NUMBER, LIST_LABEL):
             body = pat.sub(" ", body)
         for m in PDF_NUMBER.finditer(body):
-            pct = m.group(3) is not None
-            yield make(file, page, m.group(0).strip(), m.group(1), m.group(2), pct)
+            pct = m.group(4) is not None
+            yield make(file, page, m.group(0).strip(), m.group(2), m.group(3), pct, m.group(1))

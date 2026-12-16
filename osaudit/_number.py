@@ -10,7 +10,11 @@ from decimal import Decimal
 
 # A number not glued to a word, a path or a command: `123d0d04`, `3.0cm`, `RQ1` and `\\2` are not
 # numbers. The lookahead refuses a trailing `.x`/`,x`, so backtracking cannot cut `3.0cm` to `3`.
-NUMBER = r"(?<![\w.\\/])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![.,]?\w)"
+# A minus sign (`-` or `−`) right before it is its sign, unless the sign is itself glued to a word,
+# a number or another dash: `10-20`, `10--20` and `GPT-4` print no negative number. Groups: sign,
+# integer part, fraction.
+SIGN = r"(?:(?<![\w.\\/)\]%\-−–])([-−])(?=\d))?"
+NUMBER = SIGN + r"(?<![\w.\\/])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?![.,]?\w)"
 # A number that names a part of a document, not a quantity: "Section 4.3", "Table~1", "p. 107".
 PART = re.compile(
     r"\b(?:sections?|sec\.|tables?|tab\.|figures?|fig\.|definitions?|equations?|eq\.|appendix"
@@ -18,7 +22,7 @@ PART = re.compile(
     re.IGNORECASE)
 # The neighbours of a printed number that measure how often a number matches results by chance.
 NEIGHBOURS = 100
-PRINTED = re.compile(r"\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(\\?%)?\s*")
+PRINTED = re.compile(r"\s*([-−])?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?\s*(\\?%)?\s*")
 
 
 @dataclass(frozen=True)
@@ -38,17 +42,19 @@ class Num:
         return (self.value, self.decimals, self.percent)
 
 
-def make(file: str, line: int, text: str, integer: str, frac: str | None, percent: bool) -> Num:
+def make(file: str, line: int, text: str, integer: str, frac: str | None, percent: bool,
+         sign: str | None = None) -> Num:
     digits = integer.replace(",", "") + (frac or "")
-    return Num(file, line, text, Decimal(digits), len(frac) - 1 if frac else 0, percent)
+    value = -Decimal(digits) if sign else Decimal(digits)
+    return Num(file, line, text, value, len(frac) - 1 if frac else 0, percent)
 
 
 def parse(text: str) -> Num | None:
-    """Parse a value written in `osaudit.toml` (`"1,204"`, `"80.3%"`, `"80.3\\%"`)."""
+    """Parse a value written in `osaudit.toml` (`"1,204"`, `"80.3%"`, `"80.3\\%"`, `"-0.19"`)."""
     m = PRINTED.fullmatch(text)
     if not m:
         return None
-    return make("", 0, text.strip(), m.group(1), m.group(2), m.group(3) is not None)
+    return make("", 0, text.strip(), m.group(2), m.group(3), m.group(4) is not None, m.group(1))
 
 
 def _half(num: Num) -> Decimal:
@@ -114,10 +120,13 @@ class Values:
 
     def neighbours_matched(self, num: Num) -> int:
         """How many of the NEIGHBOURS numbers printed as `num` is (same decimals, same percent
-        sign) nearest to it, and not negative, match a value: the matches a printed number would
+        sign) nearest to it, and of its sign, match a value: the matches a printed number would
         get by chance. Near NEIGHBOURS, a match of `num` traces nothing."""
         step = Decimal(10) ** -num.decimals
         k = int(num.value / step)
-        start = max(0, k - NEIGHBOURS // 2)
+        if num.value < 0:
+            start = min(0, k + NEIGHBOURS // 2) - NEIGHBOURS
+        else:
+            start = max(0, k - NEIGHBOURS // 2)
         return sum(self.matches(replace(num, value=i * step))
                    for i in range(start, start + NEIGHBOURS + 1) if i != k)

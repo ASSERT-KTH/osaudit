@@ -45,3 +45,27 @@ def test_parse() -> None:
     assert num("80.3\\%").key == num("80.3%").key
     assert num("80.3%").decimals == 1 and num("80.3%").percent
     assert parse("about 3") is None
+
+
+@pytest.mark.parametrize("text,value", [
+    ("-0.1937", "-0.19365"),           # known-positive: a negative value printed with its sign
+    ("−0.1937", "-0.19365"),           # the typographic minus sign
+    ("-12", "-12"),
+])
+def test_signed_close(text: str, value: str) -> None:
+    assert close(num(text), D(value))
+
+
+@pytest.mark.parametrize("text,value", [
+    ("-0.1937", "0.19365"),            # known-negative: the sign is part of the number
+    ("0.1937", "-0.19365"),
+])
+def test_signed_not_close(text: str, value: str) -> None:
+    assert not close(num(text), D(value))
+
+
+def test_neighbours_of_a_negative_number_are_negative() -> None:
+    from osaudit._number import Values
+    values = Values({f"v{i}": D(-i) / 100 for i in range(1, 300)})
+    assert values.neighbours_matched(num("-1.50")) == 100  # all its neighbours match
+    assert values.neighbours_matched(num("1.50")) == 0     # none of the positive ones
