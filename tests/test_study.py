@@ -189,6 +189,8 @@ def test_run_refuses_data_seen_in_log(repo: Path, capsys: pytest.CaptureFixture[
 
 def test_run_refuses_data_seen_by_hash(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # The exploration read a copy of the test data under another name: same sha256.
+    # Its log reserves nothing: `run --explore` refuses a copy of its own holdout.
+    (repo / "explore/look.md").write_text(LOG.replace('["data/test"]', "[]"))
     (repo / "data/copy").mkdir()
     (repo / "data/copy/part.csv").write_text("c\nd\ne\n")
     commit(repo)
@@ -533,3 +535,73 @@ def test_derived_from_must_name_an_input(repo: Path,
     holdout(repo, [3, 4, 5])
     assert derived_run("--derived-from", "data/other.jsonl", "data/pool.jsonl", "id") == 2
     assert "not an --input of this run" in capsys.readouterr().err
+
+
+BAD_LOGS = {
+    "front matter": "# look\n",
+    "schema": LOG.replace("exploration-log-v1", "exploration-log-v0"),
+    "mode": LOG.replace('mode = "exploratory"', 'mode = "confirmatory"'),
+    "holdout": LOG.replace('holdout = ["data/test"]\n', ""),
+    "data_seen": LOG.replace('data_seen = ["data/train.csv"]', 'data_seen = "data/train.csv"'),
+    "seen_keys": LOG.replace('"exploratory"\n', '"exploratory"\nseen_keys = [{path = "data/a"}]\n'),
+}
+
+
+@pytest.mark.parametrize("problem", BAD_LOGS)
+def test_explore_with_an_invalid_log_refused(
+        repo: Path, capsys: pytest.CaptureFixture[str], problem: str) -> None:
+    (repo / "explore/look.md").write_text(BAD_LOGS[problem])
+    assert run("--explore", "explore/look.md", data="data/train.csv", out="results/l.json") == 2
+    assert problem in capsys.readouterr().err
+    assert not (repo / "results/l.json").exists()
+
+
+@pytest.mark.parametrize("data", ["data/test", "data/test/part.csv", "data", "data/copy",
+                                  "data/copy.csv"])
+def test_explore_on_its_own_holdout_refused(
+        repo: Path, capsys: pytest.CaptureFixture[str], data: str) -> None:
+    """The reserved data, a part of it, a directory that holds it, and copies under other names."""
+    (repo / "data/copy").mkdir()
+    for copy in ("data/copy/part.csv", "data/copy.csv"):
+        (repo / copy).write_text((repo / "data/test/part.csv").read_text())
+    assert run("--explore", "explore/look.md", data=data, out="results/look.json") == 2
+    assert "holdout data/test" in capsys.readouterr().err
+    assert not (repo / "results/look.json").exists()
+
+
+def test_explore_of_a_holdout_not_written_yet(repo: Path) -> None:  # a later round's data
+    (repo / "explore/look.md").write_text(LOG.replace('"data/test"', '"data/round-1.csv"'))
+    explore_train(repo)
+    commit(repo)
+    assert audit(repo) == []
+
+
+def test_study_reports_an_explored_holdout(repo: Path) -> None:
+    """The result was made by a tool that did not refuse, or the log changed afterwards."""
+    (repo / "explore/look.md").write_text(LOG.replace('"data/test"', '"data/other"'))
+    assert run("--explore", "explore/look.md", out="results/look.json") == 0
+    commit(repo)
+    assert audit(repo) == []
+    (repo / "explore/look.md").write_text(LOG)
+    commit(repo)
+    assert rules(repo) == ["study/holdout-touched"]
+
+
+def test_unlabelled_number_is_exploratory_among_labelled_results(repo: Path) -> None:
+    assert run("--prereg", "prereg/count.md") == 0
+    assert run(data="data/train.csv", out="results/plain.json") == 0
+    commit(repo)
+    assert paper(repo, "The split has 2 rows.\n") == ["numbers/exploratory-unlabelled"]
+    assert paper(repo, "In an exploratory look, the split has 2 rows.\n") == []
+    assert paper(repo, "The test read 3 rows.\n") == []
+
+
+def test_manual_results_are_not_unlabelled(repo: Path) -> None:
+    """A person's judgment has no run, so no mode to declare."""
+    assert run("--prereg", "prereg/count.md") == 0
+    (repo / "results/hand.json").write_text('{"agreed": 41}')
+    with (repo / "osaudit.toml").open("a") as f:
+        f.write('\n[[results.manual]]\nfile = "results/hand.json"\nby = "a"\n'
+                'date = "2026-03-02"\nreason = "manual check"\n')
+    commit(repo)
+    assert paper(repo, "They agreed on 41 items.\n") == []

@@ -10,10 +10,11 @@ Rules:
                            derivation naming the value does
   numbers/unused           a derivation or allow entry matches no number of the paper
   numbers/exploratory-unlabelled
-                           a number traced to exploratory results (provenance mode, see
-                           `osaudit study`) whose paragraph (in a PDF, page) does not say
-                           "exploratory": a derivation is exploratory when any operand is, a
-                           direct match when every matching value is
+                           a number traced to exploratory results (provenance mode, or none
+                           when other results have one, see `osaudit study`) whose paragraph
+                           (in a PDF, page) does not say "exploratory": a derivation is
+                           exploratory when any operand is, a direct match when every matching
+                           value is
 """
 
 from __future__ import annotations
@@ -174,8 +175,7 @@ def _entry_hits(e: Entry, candidates: list[Num], cfg: Config) -> tuple[list[int]
 
 
 def exploratory_unlabelled(cfg: Config, results: Results) -> list[Finding]:
-    modes = _study.modes(cfg)
-    exploratory = {s for s, m in modes.items() if m == "exploratory"}
+    exploratory = _study.exploratory(cfg)
     if not exploratory:
         return []
     contexts = _contexts(cfg)

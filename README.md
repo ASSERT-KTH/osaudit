@@ -142,7 +142,7 @@ Before committing a pre-registration, check it against the exact command and inp
 
 It prints each refusal of `run --prereg` as `FILE:1: RULE: MESSAGE` (exit 1), or nothing (exit 0); `study/amended` names an uncommitted change made without an `[[amendments]]` entry.
 
-A pre-registration and an exploration log are Markdown files with TOML front matter, in the formats of the conventions. `run --prereg` refuses, before the command sees any data, a run that `osaudit study` would reject. `osaudit study` then proves, for every confirmatory results file, from git alone:
+A pre-registration and an exploration log are Markdown files with TOML front matter, in the formats of the conventions. `run --prereg` refuses, before the command sees any data, a run that `osaudit study` would reject. `run --explore` refuses a run whose log is not valid, or that reads the log's own `holdout` (by path, or as a copy under another name) before a confirmatory run has read it. `osaudit study` then proves, for every confirmatory results file, from git alone:
 
 - `study/not-preregistered`: its pre-registration is committed at the run's commit, with valid front matter (hypothesis, data, alpha, m, correction, ...);
 - `study/prereg-mismatch`: the command runs a registered experiment, and every input is inside the registered data;
@@ -164,6 +164,8 @@ A pre-registration and an exploration log are Markdown files with TOML front mat
   The decisions in the scope of a post-data amendment, and those gated by the checks in it, are exploratory; the others stay confirmatory. `run --prereg` records each decision's mode in the provenance (`"decisions": {"H1": "confirmatory", "H2": "exploratory"}`), and `study/amended` reports an affected decision the provenance does not mark exploratory. When the scopes cover every decision, the result is exploratory, as without a scope. Numbers of the paper are still labelled per results file, not per decision;
 - `study/data-reused`: no input was seen before the run, as an input of an exploratory or unlabelled result whose run (`now`) is not later (same sha256, under any name), or in the `data_seen` of an exploration log committed before the run: in the history of its commit (git ancestry, which survives a rebase), or else with a committer date no later than the run. Exploring a confirmed result's data afterwards leaves the confirmation intact, but spends the data: a later `run --prereg` on it is refused.
 
+And for every exploratory one, `study/holdout-touched`: no input is in the `holdout` of its own log (by path), unless a confirmatory run had already read it.
+
 A row-level holdout (a pilot on 20 of 103 problems, the confirmatory run on the 83 others) is declared on both sides. The exploration log records the rows it saw, by key, inline or as a file with one value per line:
 
 ```toml
@@ -177,7 +179,7 @@ and the run declares an input made from seen data, with the key that identifies 
 
 `study/data-reused` then reports a derived input that holds a seen key value, or whose source was seen with no `seen_keys` recorded for it (then all of it counts as seen). Keys are read from JSON (a list of objects, or an object holding one), JSON Lines, CSV and, with pyarrow installed, Parquet. A confirmatory input without `--derived-from` that a committed script (other than the run's own) names together with seen data is `study/derived-undeclared`: re-saving seen rows under a new name does not make them unseen.
 
-A results file without a mode is unlabelled: never confirmatory, silent for these rules. When some results are exploratory, a printed number traced only to them (or a derivation with an exploratory operand) must say "exploratory" in its paragraph (in a PDF, its page): `numbers/exploratory-unlabelled`.
+A results file without a mode is unlabelled: exploratory, since nothing shows it is confirmatory. In a repository where no result has a mode, these rules are silent. Otherwise a printed number traced only to exploratory results (or a derivation with an exploratory operand) must say "exploratory" in its paragraph (in a PDF, its page): `numbers/exploratory-unlabelled`.
 
 ### Results values
 

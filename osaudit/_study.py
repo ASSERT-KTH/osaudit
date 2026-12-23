@@ -2,7 +2,8 @@
 
 A results file is confirmatory when its provenance says `"mode": "confirmatory"` and names its
 pre-registration in `"study"`; exploratory with `"mode": "exploratory"` and its exploration log.
-A file without a mode is unlabelled: never confirmatory, and its inputs count as seen.
+A file without a mode is unlabelled: exploratory, since nothing shows it is confirmatory, and its
+inputs count as seen.
 Formats: CONVENTIONS.md of https://github.com/ASSERT-KTH/assert-research-agent (Study).
 
 Rules, for every confirmatory results file:
@@ -29,6 +30,11 @@ Rules, for every confirmatory results file:
                            Exploring a confirmatory result's data afterwards does not undo
                            the confirmation (the data is then spent for any later
                            registration, which this same rule refuses).
+
+Rule, for every exploratory results file:
+  study/holdout-touched    an input overlaps the `holdout` of its own exploration log, before any
+                           confirmatory run read it: the data reserved for the confirmation is
+                           spent. Here by path; `osaudit run --explore` also refuses a copy.
 """
 
 from __future__ import annotations
@@ -45,9 +51,9 @@ from . import _git, _keys, _provenance
 from ._config import Config, study_context
 from ._findings import Finding
 from ._frontmatter import front_matter
-from ._schema import PREREG
+from ._schema import LOG, PREREG
 
-__all__ = ["check", "front_matter", "precheck", "prereg_problems"]
+__all__ = ["check", "front_matter", "log_problems", "precheck", "prereg_problems"]
 
 MODES = ("confirmatory", "exploratory")
 TEXT_FIELDS = ("hypothesis", "null", "statistic", "go", "stop", "disaster")
@@ -103,6 +109,22 @@ def prereg_problems(fm: dict[str, Any]) -> list[str]:
                 out.append(f"scope of the amendment of {a.get('date')} must list decisions or "
                            "checks the registration names (decisions, [checks])")
                 break
+    return out
+
+
+def log_problems(fm: dict[str, Any]) -> list[str]:
+    """What makes `fm` not a valid exploration log front matter; [] when valid."""
+    out = [] if fm.get("schema") == LOG else [f'schema must be "{LOG}"']
+    if fm.get("mode") != "exploratory":
+        out.append('mode must be "exploratory"')
+    out += [f"{k} must be a list of paths" for k in ("holdout", "data_seen")
+            if not (isinstance(fm.get(k), list) and all(isinstance(p, str) and p for p in fm[k]))]
+    keys = fm.get("seen_keys", [])
+    if not (isinstance(keys, list) and all(
+            isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k] for k in ("path", "key"))
+            and (isinstance(e.get("values"), list) != (isinstance(e.get("file"), str)))
+            for e in keys)):
+        out.append("each entry of seen_keys needs path, key, and either values or file")
     return out
 
 
@@ -361,6 +383,48 @@ def _post_data(prov: _provenance.Provenance, fm: dict[str, Any]) -> list[tuple[s
              "in decisions (osaudit run --prereg writes it)")]
 
 
+def _copied(root: Path, i: dict[str, Any], held: str) -> bool:
+    """The input is a copy of the holdout, or of a file in it, under another name."""
+    path, reserved = root / i["path"], root / held
+    if path.is_dir():
+        return reserved.is_dir() and _provenance.sha256(reserved) == i["sha256"]
+    if not path.is_file() or not (size := path.stat().st_size):
+        return False
+    files = [reserved] if reserved.is_file() else reserved.rglob("*")
+    return any(f.is_file() and f.stat().st_size == size and _provenance.sha256(f) == i["sha256"]
+               for f in files)
+
+
+def holdout_touched(root: Path, prov: _provenance.Provenance,
+                    results: list[tuple[str, _provenance.Provenance]],
+                    copies: bool = False) -> list[tuple[str, str]]:
+    """(rule, message) for every input of the exploratory `prov` that its log reserves. Data that a
+    confirmatory run has read by then is no longer reserved: exploring it is allowed. `copies`
+    also compares contents, which reads the holdout's files of the same size."""
+    try:
+        fm, _ = front_matter((root / (prov.study or "")).read_text())
+    except OSError:
+        return []
+    if fm is None or log_problems(fm):
+        return []
+    confirmed = [i["path"] for _, p in results
+                 if p.mode == "confirmatory" and _not_after(p.now, prov.now) for i in p.inputs]
+    out = []
+    for i in prov.inputs:
+        for held in fm["holdout"]:
+            if overlaps(i["path"], held):
+                read = i["path"] if within(i["path"], held) else held
+            elif copies and _copied(root, i, held):
+                read = held
+            else:
+                continue
+            if not any(within(read, c) for c in confirmed):
+                out.append(("study/holdout-touched",
+                            f"input {i['path']} reads the holdout {held} of {prov.study} before "
+                            "its confirmation: explore other data, or the holdout is spent"))
+    return out
+
+
 def _amendments(text: str | None) -> int:
     fm, _ = front_matter(text) if text is not None else (None, "")
     a = (fm or {}).get("amendments", [])
@@ -419,20 +483,13 @@ def precheck(root: Path, output: str,
     """For `osaudit run`: why a labelled run must not happen, given the provenance it would record.
 
     Confirmatory: every rule of `confirmatory`, at HEAD, against the other results files, plus a
-    clean pre-registration. Exploratory: the log exists. With `dry_run`, the pre-registration is
-    judged as it is in the working tree, committed or not.
+    clean pre-registration. Exploratory: the log is valid and its holdout is not an input. With
+    `dry_run`, the pre-registration is judged as it is in the working tree, committed or not.
     """
     root = root.resolve()
     study, files = study_context(root)
 
-    def check(prov: _provenance.Provenance) -> list[str]:
-        if prov.mode == "exploratory":
-            ok = prov.study and (root / prov.study).is_file()
-            return [] if ok else [f"no exploration log {prov.study}"]
-        if prov.mode != "confirmatory":
-            return []
-        if prov.study and prov.study in _git.dirty(root) and not dry_run:
-            return [f"{prov.study} has uncommitted changes: commit the pre-registration first"]
+    def others() -> list[tuple[str, _provenance.Provenance]]:
         results = []
         for f in files:
             name = f.relative_to(root).as_posix()
@@ -442,8 +499,24 @@ def precheck(root: Path, output: str,
                 continue
             if other is not None and name != output:
                 results.append((name, other))
-        return [f"{rule}: {msg}" for rule, msg in
-                confirmatory(root, prov, seen(root, results, study.explore), dry_run)]
+        return results
+
+    def check(prov: _provenance.Provenance) -> list[str]:
+        if prov.mode == "exploratory":
+            if not (prov.study and (root / prov.study).is_file()):
+                return [f"no exploration log {prov.study}"]
+            fm, why = front_matter((root / prov.study).read_text())
+            problems = [why] if fm is None else log_problems(fm)
+            if problems:
+                return [f"{prov.study} is not a valid exploration log: {'; '.join(problems)}"]
+            found = holdout_touched(root, prov, others(), copies=True)
+        elif prov.mode == "confirmatory":
+            if prov.study and prov.study in _git.dirty(root) and not dry_run:
+                return [f"{prov.study} has uncommitted changes: commit the pre-registration first"]
+            found = confirmatory(root, prov, seen(root, others(), study.explore), dry_run)
+        else:
+            return []
+        return [f"{rule}: {msg}" for rule, msg in found]
 
     return check
 
@@ -464,10 +537,12 @@ def load(cfg: Config) -> list[tuple[str, int, _provenance.Provenance]]:
     return out
 
 
-def modes(cfg: Config) -> dict[str, str | None]:
-    """The mode of each results file, by file stem (the name its values are known by)."""
+def exploratory(cfg: Config) -> set[str]:
+    """The file stems (the names their values are known by) of the exploratory results: labelled
+    so, or unlabelled in a study that labels others. Without any label the repository does not
+    use modes: none. A manual file, or one without provenance, has no run to label."""
     found = {Path(name).stem: prov.mode for name, _, prov in load(cfg)}
-    return {f.stem: found.get(f.stem) for f in cfg.results}
+    return {s for s, m in found.items() if m != "confirmatory"} if any(found.values()) else set()
 
 
 def check(cfg: Config) -> list[Finding]:
@@ -476,4 +551,7 @@ def check(cfg: Config) -> list[Finding]:
     findings = [Finding(name, line, rule, msg)
                 for name, line, prov in results if prov.mode == "confirmatory"
                 for rule, msg in confirmatory(cfg.root, prov, data_seen)]
+    findings += [Finding(name, line, rule, msg)
+                 for name, line, prov in results if prov.mode == "exploratory"
+                 for rule, msg in holdout_touched(cfg.root, prov, [(n, p) for n, _, p in results])]
     return sorted(findings, key=lambda f: (f.file, f.line, f.rule, f.message))

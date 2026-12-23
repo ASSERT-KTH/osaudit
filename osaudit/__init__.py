@@ -1,3 +1,3 @@
 """osaudit: trace every claim of a scientific paper to the evidence that supports it."""
 
-__version__ = "0.8.2"
+__version__ = "0.9.0"
